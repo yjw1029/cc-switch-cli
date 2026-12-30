@@ -67,6 +67,13 @@ mod config {
         home_dir().expect("无法获取用户主目录").join(".cc-switch")
     }
 
+    pub(crate) fn read_json_file<T: serde::de::DeserializeOwned>(
+        path: &Path,
+    ) -> Result<T, AppError> {
+        let text = fs::read_to_string(path).map_err(|e| AppError::io(path, e))?;
+        serde_json::from_str(&text).map_err(|e| AppError::Config(e.to_string()))
+    }
+
     pub(crate) fn write_json_file<T: Serialize>(path: &Path, data: &T) -> Result<(), AppError> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;

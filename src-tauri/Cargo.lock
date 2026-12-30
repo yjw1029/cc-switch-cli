@@ -502,7 +502,7 @@ dependencies = [
 
 [[package]]
 name = "cc-switch"
-version = "5.13.1+webdav32.1"
+version = "5.13.1+ccsync.1"
 dependencies = [
  "anyhow",
  "async-stream",
