@@ -217,7 +217,9 @@ fn live_projection_ownership(
                 false
             }
         };
+    // In stack mode the row never goes into the live file, even before the first `apply`.
     let takeover_active = live_taken_over
+        || crate::mode::stack::owns_live(app_type)
         || (takeover_enabled
             && has_live_backup
             && futures::executor::block_on(state.proxy_service.is_running()));
@@ -3428,6 +3430,13 @@ impl ProviderService {
         if matches!(app_type, AppType::Pi) {
             return pi::enable(state, provider_id).map(|_| ());
         }
+        if crate::mode::stack::owns_live(&app_type) {
+            return Err(AppError::localized(
+                "provider.switch.stack_mode",
+                "Claude 处于聚合模式，请用 proxy stack set --route 换默认供应商，或先 proxy stack disable",
+                "Claude is in stack mode; change the route with `proxy stack set --route`, or run `proxy stack disable` first",
+            ));
+        }
         if !app_type.is_additive_mode() {
             state
                 .db
@@ -4023,12 +4032,11 @@ impl ProviderService {
         } else {
             json!({})
         };
-        let previous =
-            crate::settings::get_effective_current_provider(&state.db, &AppType::Claude)?
-                .map(|id| state.db.get_provider_by_id(&id, "claude"))
-                .transpose()?
-                .flatten()
-                .map(|provider| ClaudeProjection::of(&provider.settings_config));
+        let current = crate::settings::get_effective_current_provider(&state.db, &AppType::Claude)?
+            .map(|id| state.db.get_provider_by_id(&id, "claude"))
+            .transpose()?
+            .flatten();
+        let previous = claude_editor::live_owner(current.as_ref())?;
         let projected = project_onto(
             &path,
             &live,
@@ -4047,6 +4055,17 @@ impl ProviderService {
     ) -> Result<Value, AppError> {
         let (live, mut projected) = Self::project_claude_live_from_state(state, provider)?;
         crate::live::project::claude::mask_removed_for_overlay(&live, &mut projected);
+        if live.get("modelPicker").is_some() {
+            // The stack mode menu would leak into a session that talks to one provider.
+            let empty = serde_json::Map::new();
+            let env = provider
+                .settings_config
+                .get("env")
+                .and_then(Value::as_object)
+                .unwrap_or(&empty);
+            projected["modelPicker"] =
+                crate::live::project::claude::terminal_model_picker(env, &provider.name);
+        }
         Ok(projected)
     }
 
@@ -4197,6 +4216,10 @@ impl ProviderService {
                 let _ = provider_snapshot;
             }
             AppType::Pi => unreachable!("Pi deletion is handled by the native provider service"),
+        }
+
+        if matches!(app_type, AppType::Claude) {
+            crate::mode::stack::release_provider(provider_id)?;
         }
 
         {

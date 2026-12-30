@@ -35,12 +35,12 @@ impl ProviderRouter {
             .await
             .map(|config| config.auto_failover_enabled)
             .unwrap_or(false);
-        // Stack mode never fails over: unprefixed requests go to the route provider only.
+        // With a stored proxy route only that provider answers.
         let auto_failover_enabled = auto_failover_enabled
             && !AppType::from_str(app_type)
                 .ok()
                 .and_then(|app| crate::mode::stack::proxy_route(&app))
-                .is_some_and(|route| route.stack);
+                .is_some();
 
         if auto_failover_enabled {
             let all_providers = self
@@ -220,14 +220,17 @@ impl ProviderRouter {
             .ok()
             .and_then(|app| crate::mode::stack::proxy_route(&app))
         {
-            let provider = self
+            // Never another provider: the user chose this one.
+            return self
                 .db
-                .get_provider_by_id(&route.provider_id, app_type)
-                .map_err(|error| ProxyError::DatabaseError(error.to_string()))?;
-            if provider.is_some() {
-                return Ok(provider);
-            }
-            log::warn!("the {app_type} proxy route no longer exists; using the direct provider");
+                .get_provider_by_id(&route, app_type)
+                .map_err(|error| ProxyError::DatabaseError(error.to_string()))?
+                .map(Some)
+                .ok_or_else(|| {
+                    ProxyError::ConfigError(format!(
+                        "the {app_type} route provider no longer exists: {route}"
+                    ))
+                });
         }
 
         let current_id = AppType::from_str(app_type)

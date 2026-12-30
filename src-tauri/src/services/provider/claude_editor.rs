@@ -151,6 +151,21 @@ pub fn view(state: &AppState, settings_config: &Value) -> Result<EditorView, App
     view_for_current(settings_config, current.as_ref())
 }
 
+/// Whose provider-specific fields are in the live file: the proxy contract's while attached,
+/// otherwise the current provider's.
+pub(crate) fn live_owner(current: Option<&Provider>) -> Result<Option<ClaudeProjection>, AppError> {
+    let mode =
+        crate::mode::state::mode_state(&crate::live::engine::DeviceStore::for_device(), "claude")?;
+    let contract = mode.contract.filter(|_| mode.attached);
+    Ok(match contract {
+        Some(contract) => Some(ClaudeProjection {
+            exclusive: contract.exclusive,
+            ..Default::default()
+        }),
+        None => current.map(|row| ClaudeProjection::of(&row.settings_config)),
+    })
+}
+
 /// The TUI already has the current provider in its provider-list snapshot.
 pub(crate) fn view_for_current(
     settings_config: &Value,
@@ -159,18 +174,7 @@ pub(crate) fn view_for_current(
     let file = settings_file();
     let pre = read_current(&file.path)?;
     let (live, _) = patch_json::parse(&file.path, pre.as_deref())?;
-    let mode =
-        crate::mode::state::mode_state(&crate::live::engine::DeviceStore::for_device(), "claude")?;
-    let prev = if mode.attached {
-        mode.contract
-            .map(|contract| ClaudeProjection {
-                exclusive: contract.exclusive,
-                ..Default::default()
-            })
-            .or_else(|| current.map(|row| ClaudeProjection::of(&row.settings_config)))
-    } else {
-        current.map(|row| ClaudeProjection::of(&row.settings_config))
-    };
+    let prev = live_owner(current)?;
     let settings = project_onto(
         &file.path,
         &live,

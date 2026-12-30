@@ -1,4 +1,7 @@
 mod codex_toml;
+mod stack;
+
+pub use stack::StackView;
 
 use std::{
     collections::HashMap,
@@ -31,6 +34,7 @@ use crate::{
 use crate::claude_model_config::CLAUDE_CONTEXT_WINDOW_ENV_KEYS;
 
 const PROXY_TOKEN_PLACEHOLDER: &str = "PROXY_MANAGED";
+const STACK_OWNS_ROUTE: &str = "Claude is in stack mode; use `cc-switch proxy stack set|disable` (Claude 处于聚合模式，请使用 `cc-switch proxy stack set|disable`)";
 const PROXY_RUNTIME_SESSION_KEY: &str = "proxy_runtime_session";
 const PROXY_RUNTIME_KIND_ENV_KEY: &str = "CC_SWITCH_PROXY_RUNTIME_KIND";
 const PROXY_RUNTIME_SESSION_TOKEN_ENV_KEY: &str = "CC_SWITCH_PROXY_SESSION_TOKEN";
@@ -653,6 +657,9 @@ impl ProxyService {
         enabled: bool,
     ) -> Result<(), String> {
         let app_type_enum = Self::takeover_app_from_str(app_type)?;
+        if crate::mode::stack::owns_live(&app_type_enum) {
+            return Err(STACK_OWNS_ROUTE.to_string());
+        }
 
         if enabled {
             if self.has_running_foreground_runtime().await {
@@ -784,6 +791,9 @@ impl ProxyService {
             AppType::Gemini,
             AppType::Agy,
         ] {
+            if crate::mode::stack::owns_live(&app_type) {
+                continue;
+            }
             if self.has_managed_worker_for_app(&app_type).await {
                 self.reconcile_takeover_for_live_managed_worker(&app_type)
                     .await?;
@@ -929,6 +939,14 @@ impl ProxyService {
     pub async fn stop(&self) -> Result<(), String> {
         let _guard = crate::services::state_coordination::acquire_restore_mutation_guard().await?;
         self.stop_server_unlocked().await
+    }
+
+    /// Stop accepting, let requests in flight finish, and leave every shared record alone: a
+    /// replacement worker already uses them.
+    pub(crate) async fn drain(&self, limit: Duration) {
+        if let Some(server) = self.runtime.server.write().await.take() {
+            let _ = tokio::time::timeout(limit, server.stop()).await;
+        }
     }
 
     pub async fn stop_with_restore(&self) -> Result<(), String> {
@@ -1705,6 +1723,9 @@ impl ProxyService {
         provider: &Provider,
     ) -> Result<(), String> {
         let app_type = Self::takeover_app_from_str(app_type)?;
+        if crate::mode::stack::owns_live(&app_type) {
+            return Ok(());
+        }
         let original_live = self
             .original_failover_live_base(&app_type, Some(&provider.id))
             .await?;
@@ -2519,6 +2540,9 @@ impl ProxyService {
         let _guard = self.switch_locks.lock_for_app(app_type).await;
 
         let app_type_enum = Self::takeover_app_from_str(app_type)?;
+        if crate::mode::stack::owns_live(&app_type_enum) {
+            return Err(STACK_OWNS_ROUTE.to_string());
+        }
         let provider = self
             .db
             .get_provider_by_id(provider_id, app_type)
@@ -2598,6 +2622,9 @@ impl ProxyService {
         provider: &Provider,
         previous: Option<&Provider>,
     ) -> Result<(), String> {
+        if crate::mode::stack::owns_live(&AppType::Claude) {
+            return self.refresh_claude_contract().await;
+        }
         let mut effective_provider = provider.clone();
         effective_provider.settings_config =
             self.build_live_snapshot_from_provider(&AppType::Claude, provider)?;
@@ -2698,6 +2725,12 @@ impl ProxyService {
         fallback_provider_id: Option<&str>,
     ) -> Result<(), String> {
         let app_key = app_type.as_str();
+        if crate::mode::stack::owns_live(app_type) {
+            return match crate::mode::stack::proxy_route(app_type) {
+                Some(_) => Ok(()),
+                None => Err("no route provider is stored for stack mode".to_string()),
+            };
+        }
         let app_proxy = self
             .db
             .get_proxy_config_for_app(app_key)
@@ -2809,6 +2842,10 @@ impl ProxyService {
         snapshot: &Value,
     ) -> Result<(), String> {
         let app_type = Self::takeover_app_from_str(app_type)?;
+        if crate::mode::stack::owns_live(&app_type) {
+            // Leaving stack mode writes the current provider; a backup would go stale.
+            return Ok(());
+        }
         let backup = serde_json::to_string(snapshot).map_err(|error| {
             format!(
                 "serialize {} live backup failed: {error}",
@@ -2880,6 +2917,10 @@ impl ProxyService {
         let _switch_guard = self.switch_locks.lock_for_app(app_type.as_str()).await;
         self.validate_app_proxy_activation(app_type, fallback_provider_id)
             .await?;
+        if crate::mode::stack::owns_live(app_type) {
+            // The worker is up; `proxy stack apply` writes the client file.
+            return Ok(());
+        }
 
         if !options.runtime_already_known
             && !self.has_running_foreground_runtime().await
@@ -2975,6 +3016,10 @@ impl ProxyService {
         app_type: &AppType,
         stop_server_when_last: bool,
     ) -> Result<(), String> {
+        if crate::mode::stack::owns_live(app_type) {
+            // Restoring would put a real key into a file that stack mode owns.
+            return Ok(());
+        }
         let _switch_guard = self.switch_locks.lock_for_app(app_type.as_str()).await;
         let app_key = app_type.as_str();
         let app_proxy = self
@@ -4047,7 +4092,7 @@ impl ProxyService {
     }
 
     #[cfg(unix)]
-    fn is_detached_session_leader(pid: u32) -> bool {
+    pub(crate) fn is_detached_session_leader(pid: u32) -> bool {
         if pid == 0 {
             return false;
         }
@@ -4095,7 +4140,9 @@ impl ProxyService {
         let Some(expected_session_token) = session.session_token.as_deref() else {
             return ExternalProxyStatusProbe::Unreachable;
         };
+        // Loopback only: never through the machine's HTTP proxy.
         let client = reqwest::Client::builder()
+            .no_proxy()
             .timeout(Duration::from_millis(500))
             .build();
         let Ok(client) = client else {

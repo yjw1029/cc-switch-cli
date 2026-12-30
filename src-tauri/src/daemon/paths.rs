@@ -27,6 +27,11 @@ pub fn pidfile_path() -> PathBuf {
     runtime_dir().join("daemon.pid")
 }
 
+/// Which executable the running daemon was started from.
+pub(crate) fn binary_id_path() -> PathBuf {
+    runtime_dir().join("daemon.binary")
+}
+
 pub fn log_path() -> PathBuf {
     state_dir().join("cc-switchd.log")
 }

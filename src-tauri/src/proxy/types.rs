@@ -97,6 +97,9 @@ pub struct ProxyStatus {
     /// managed external session 身份令牌
     #[serde(default)]
     pub managed_session_token: Option<String>,
+    /// Identity of the executable this process was started from (`daemon::binary_id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary: Option<String>,
     /// 当前活跃的代理目标列表
     #[serde(default)]
     pub active_targets: Vec<ActiveTarget>,

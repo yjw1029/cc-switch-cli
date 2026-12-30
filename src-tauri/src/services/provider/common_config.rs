@@ -15,8 +15,12 @@ const MIGRATION_MARKER: &str = "common_config_upstream_semantics_migrated_v1";
 const GEMINI_CREDENTIAL_SCRUB_MARKER: &str = "gemini_common_config_credentials_scrubbed_v1";
 const GEMINI_CREDENTIAL_SCRUB_AUDIT_KEY: &str = "gemini_common_config_scrub_audit_v1";
 
-const CLAUDE_PROVIDER_OWNED_TOP_LEVEL_KEYS: &[&str] =
-    &["apiBaseUrl", "primaryModel", "smallFastModel"];
+const CLAUDE_PROVIDER_OWNED_TOP_LEVEL_KEYS: &[&str] = &[
+    "apiBaseUrl",
+    "primaryModel",
+    "smallFastModel",
+    "modelPicker",
+];
 
 /// Treat credential-shaped names as sensitive by default. Missing a new
 /// provider's secret would spread it through every provider using the common

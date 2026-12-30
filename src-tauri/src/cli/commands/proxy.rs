@@ -14,7 +14,35 @@ use crate::daemon::ipc::protocol::{Request as DaemonRequest, Response as DaemonR
 use crate::daemon::supervisor::{DAEMON_SOCKET_ENV, SESSION_TOKEN_ENV};
 
 #[derive(Subcommand, Debug, Clone)]
+pub enum StackCommand {
+    /// Show the stored mode state and whether this machine matches it
+    Show {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Make this machine match the stored mode state (idempotent)
+    Apply,
+    /// Enter stack mode
+    Enable,
+    /// Leave stack mode and write the current provider directly
+    Disable,
+    /// Choose the route provider and the members
+    Set {
+        /// Provider that answers unprefixed model names
+        #[arg(long)]
+        route: Option<String>,
+        /// Provider whose models are published (repeatable; replaces the list)
+        #[arg(long = "member")]
+        members: Vec<String>,
+    },
+}
+
+#[derive(Subcommand, Debug, Clone)]
 pub enum ProxyCommand {
+    /// Aggregate the models of several Claude providers
+    #[command(subcommand)]
+    Stack(StackCommand),
+
     /// Show current proxy configuration and routes
     Show,
 
@@ -62,6 +90,7 @@ pub fn execute_with_state(
 ) -> Result<(), AppError> {
     let app_type = app.unwrap_or(AppType::Claude);
     match cmd {
+        ProxyCommand::Stack(cmd) => stack(cmd, app_type, initial_state),
         ProxyCommand::Show => show_proxy(initial_state),
         ProxyCommand::Enable => set_proxy_enabled(app_type, true, initial_state),
         ProxyCommand::Disable => set_proxy_enabled(app_type, false, initial_state),
@@ -107,6 +136,88 @@ fn show_proxy(initial_state: Option<AppState>) -> Result<(), AppError> {
     }
 
     Ok(())
+}
+
+fn stack(
+    cmd: StackCommand,
+    app_type: AppType,
+    initial_state: Option<AppState>,
+) -> Result<(), AppError> {
+    if app_type != AppType::Claude {
+        return Err(AppError::InvalidInput(format!(
+            "proxy stack is not supported for {}; only claude is",
+            app_type.as_str()
+        )));
+    }
+    let service = resolve_state(initial_state)?.proxy_service;
+    let runtime = create_runtime()?;
+    let applied = match cmd {
+        StackCommand::Show { json } => {
+            let view = runtime
+                .block_on(service.stack_view())
+                .map_err(AppError::Message)?;
+            if json {
+                let text = serde_json::to_string(&view)
+                    .map_err(|source| AppError::JsonSerialize { source })?;
+                println!("{text}");
+            } else {
+                print_stack(&view);
+            }
+            return Ok(());
+        }
+        StackCommand::Apply => runtime.block_on(service.stack_apply()).map(Some),
+        StackCommand::Enable => runtime.block_on(service.stack_enable()).map(Some),
+        StackCommand::Disable => runtime.block_on(service.stack_disable()).map(Some),
+        StackCommand::Set { route, members } => {
+            if route.is_none() && members.is_empty() {
+                return Err(AppError::InvalidInput(
+                    "proxy stack set needs --route or --member".to_string(),
+                ));
+            }
+            runtime.block_on(service.stack_set(route, members))
+        }
+    }
+    .map_err(AppError::Message)?;
+    println!(
+        "{}",
+        match applied {
+            None => info("stored; `proxy stack enable` puts it to use"),
+            Some(applied) => success(&format!(
+                "claude: {} mode, settings.json {}",
+                match applied.mode {
+                    crate::mode::state::Mode::Proxy => "proxy",
+                    crate::mode::state::Mode::Direct => "direct",
+                },
+                if applied.changed {
+                    "updated"
+                } else {
+                    "unchanged"
+                }
+            )),
+        }
+    );
+    Ok(())
+}
+
+fn print_stack(view: &crate::services::proxy::StackView) {
+    println!("{}", highlight("Claude stack"));
+    println!("  mode:           {:?} (stack {})", view.mode, view.enabled);
+    println!("  route:          {}", view.route.as_deref().unwrap_or("-"));
+    println!("  address:        {}", view.base_url);
+    println!("  daemon running: {}", view.daemon_running);
+    println!("  live matches:   {}", view.live_matches);
+    for member in &view.members {
+        println!(
+            "  member:         {} [{}] ({})",
+            member.name, member.key, member.id
+        );
+    }
+    for (tier, model) in &view.tiers {
+        println!("  {tier:<15} {model}");
+    }
+    for model in &view.models {
+        println!("  model:          {} — {}", model.id, model.display_name);
+    }
 }
 
 fn set_proxy_enabled(
@@ -255,6 +366,12 @@ fn serve_proxy(
                 .start_with_runtime_config(effective_config)
                 .await
                 .map_err(AppError::Message)?;
+            // Installed before the daemon learns about this worker: the default action of
+            // SIGUSR1 would end it with requests in flight.
+            #[cfg(unix)]
+            let mut replaced =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1())
+                    .map_err(|e| AppError::Message(format!("failed to listen for SIGUSR1: {e}")))?;
             #[cfg(unix)]
             let outbound_proxy_reload_task =
                 spawn_outbound_proxy_reload_listener(state.db.clone())?;
@@ -340,6 +457,17 @@ fn serve_proxy(
                 ))
             );
 
+            #[cfg(unix)]
+            tokio::select! {
+                interrupted = tokio::signal::ctrl_c() => interrupted
+                    .map_err(|e| AppError::Message(format!("failed to listen for Ctrl-C: {e}")))?,
+                // The daemon replaces this worker: finish the requests in flight and go.
+                _ = replaced.recv(), if announced_to_daemon => {
+                    service.drain(std::time::Duration::from_secs(900)).await;
+                    return Ok(());
+                }
+            }
+            #[cfg(not(unix))]
             tokio::signal::ctrl_c()
                 .await
                 .map_err(|e| AppError::Message(format!("failed to listen for Ctrl-C: {e}")))?;

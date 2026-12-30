@@ -60,7 +60,7 @@ impl HandlerContext {
         let route = crate::mode::stack::proxy_route(&app_type);
         let current_provider_id_at_start = match (&stack, &route) {
             (Some(target), _) => target.provider.id.clone(),
-            (None, Some(route)) => route.provider_id.clone(),
+            (None, Some(route)) => route.clone(),
             (None, None) => crate::settings::get_effective_current_provider(&state.db, &app_type)
                 .ok()
                 .flatten()
@@ -94,7 +94,7 @@ impl HandlerContext {
                     app_type.as_str()
                 ))
             })?;
-        if is_stack || route.is_some_and(|route| route.stack) {
+        if is_stack || route.is_some() {
             app_proxy.auto_failover_enabled = false;
         }
         let rectifier_config = state.db.get_rectifier_config().unwrap_or_default();

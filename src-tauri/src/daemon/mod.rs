@@ -82,6 +82,50 @@ pub fn notify_outbound_proxy_reload() -> Result<(), String> {
     }
 }
 
+/// Identifies an executable file. Replacing the file changes it even when the version does not.
+pub(crate) fn binary_id(path: &std::path::Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let file = std::fs::metadata(path).ok()?;
+    Some(format!(
+        "{}-{}-{}.{:09}",
+        file.ino(),
+        file.len(),
+        file.mtime(),
+        file.mtime_nsec()
+    ))
+}
+
+/// End a running daemon that was started from another executable. Its workers keep serving and
+/// the next daemon adopts them, exactly as after a daemon crash; an orderly shutdown would stop
+/// them and rewrite client files.
+pub(crate) fn replace_outdated(binary: &std::path::Path) -> Result<(), String> {
+    let socket = paths::socket_path();
+    if !matches!(
+        client::round_trip(&socket, &Request::Status),
+        Ok(Response::Status { .. })
+    ) {
+        return Ok(());
+    }
+    let running = std::fs::read_to_string(paths::binary_id_path()).ok();
+    if running.is_some() && running == binary_id(binary) {
+        return Ok(());
+    }
+    let Err(AcquireError::AlreadyHeld { pid: Some(pid) }) = PidFile::acquire(paths::pidfile_path())
+    else {
+        return Ok(());
+    };
+    log::info!("replacing daemon {pid}, which runs another executable");
+    // SAFETY: this pid holds the daemon's lifetime lock.
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    for _ in 0..50 {
+        match PidFile::acquire(paths::pidfile_path()) {
+            Ok(_) => return Ok(()),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
+        }
+    }
+    Err(format!("the outdated daemon {pid} did not exit"))
+}
+
 /// Acquire the daemon lifetime lease before the Tokio runtime is created.
 /// Keeping this value outside the runtime ensures its flock is released only
 /// after every blocking database task has finished during runtime shutdown.
@@ -117,6 +161,12 @@ pub async fn run(binary_path: PathBuf, pidfile: &PidFile) -> Result<(), String> 
         socket_path.display(),
         log_path.display()
     );
+
+    if let Some(id) = binary_id(&binary_path) {
+        if let Err(err) = std::fs::write(paths::binary_id_path(), id) {
+            log::warn!("[daemon] record executable identity: {err}");
+        }
+    }
 
     let db = Arc::new(
         Database::init_for_daemon(pidfile)

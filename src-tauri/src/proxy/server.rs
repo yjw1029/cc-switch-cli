@@ -240,8 +240,15 @@ impl ProxyServer {
         let managed_session_token = std::env::var(PROXY_RUNTIME_SESSION_TOKEN_ENV_KEY)
             .ok()
             .filter(|value| !value.trim().is_empty());
+        #[cfg(unix)]
+        let binary = std::env::current_exe()
+            .ok()
+            .and_then(|path| crate::daemon::binary_id(&path));
+        #[cfg(not(unix))]
+        let binary = None;
         let status = ProxyStatus {
             managed_session_token,
+            binary,
             ..ProxyStatus::default()
         };
 

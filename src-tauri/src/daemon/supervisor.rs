@@ -37,6 +37,8 @@ pub const RESTORE_GUARD_BYPASS_ENV: &str = "CC_SWITCH_RESTORE_GUARD_BYPASS";
 pub const RUNTIME_KIND_ENV: &str = "CC_SWITCH_PROXY_RUNTIME_KIND";
 pub const RUNTIME_KIND_MANAGED_EXTERNAL: &str = "managed_external";
 
+/// Stack mode never listens beyond this machine, whatever the global setting says.
+const STACK_LISTEN_ADDRESS: &str = "127.0.0.1";
 const WORKER_HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone)]
@@ -59,6 +61,8 @@ struct SupervisorInner {
     pending_startup_failures: HashMap<AppType, String>,
     stopping_workers: HashSet<(AppType, u32)>,
     cancelled_apps: HashSet<AppType>,
+    /// Workers that were replaced and are finishing their last requests.
+    replaced_pids: HashSet<u32>,
     restart: RestartPolicy,
     last_restart_at: Option<chrono::DateTime<chrono::Utc>>,
     restart_count: u32,
@@ -215,7 +219,11 @@ impl Supervisor {
         cmd.arg("proxy")
             .arg("serve")
             .arg("--listen-address")
-            .arg(global_config.listen_address)
+            .arg(if crate::mode::stack::owns_live(&app) {
+                STACK_LISTEN_ADDRESS.to_string()
+            } else {
+                global_config.listen_address
+            })
             .arg("--listen-port")
             .arg(listen_port.to_string())
             .env(DAEMON_SOCKET_ENV, &self.socket_path)
@@ -328,6 +336,10 @@ impl Supervisor {
         }
 
         let _spawn_guard = self.spawn_lock.lock().await;
+        let stack = crate::mode::stack::owns_live(&app);
+        if stack {
+            self.retire_unusable_worker(&app).await;
+        }
         let info = match self.ensure_worker_locked(app.clone()).await {
             Ok(info) => info,
             Err(err) => return Response::Error { message: err },
@@ -344,6 +356,10 @@ impl Supervisor {
         }
         .await;
 
+        if stack {
+            // A status probe under load may have dropped the row that identifies the worker.
+            let _ = self.persist_runtime_session().await;
+        }
         if let Err(err) = activation {
             log::warn!(
                 "[daemon] enabling {} takeover failed after worker start, cleaning up: {err}",
@@ -360,6 +376,63 @@ impl Supervisor {
             pid: info.pid,
             started_at: Some(info.started_at.to_rfc3339()),
         }
+    }
+
+    /// Stack mode needs a worker that answers, runs the installed executable and listens on the
+    /// configured loopback port. Any other worker stops accepting and finishes its requests,
+    /// while a new one takes over the port.
+    async fn retire_unusable_worker(&self, app: &AppType) {
+        let Some(info) = self.inner.lock().await.workers.get(app).cloned() else {
+            return;
+        };
+        let mut status = None;
+        for _ in 0..3 {
+            status = self.probe_worker_status(&info).await;
+            if status.is_some() {
+                break;
+            }
+        }
+        let port = self
+            .db
+            .get_app_proxy_preferred_port(app.as_str())
+            .unwrap_or(info.port);
+        let usable = info.address == STACK_LISTEN_ADDRESS
+            && (port == 0 || port == info.port)
+            && status.as_ref().is_some_and(|status| {
+                status.binary.is_some()
+                    && status.binary == crate::daemon::binary_id(&self.binary_path)
+            });
+        if usable {
+            return;
+        }
+        log::info!(
+            "[daemon] replacing {} worker pid={}",
+            app.as_str(),
+            info.pid
+        );
+        {
+            let mut inner = self.inner.lock().await;
+            inner.workers.remove(app);
+            if !info.adopted {
+                inner.replaced_pids.insert(info.pid);
+            }
+        }
+        // An adopted worker is not our child: without an answer its pid may be someone else's.
+        if info.adopted && status.is_none() && !ProxyService::is_detached_session_leader(info.pid) {
+            return;
+        }
+        let _ = send_signal(info.pid, libc::SIGUSR1, "SIGUSR1");
+        for _ in 0..30 {
+            if tokio::net::TcpListener::bind((STACK_LISTEN_ADDRESS, info.port))
+                .await
+                .is_ok()
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let _ = send_sigkill(Some(info.pid));
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
     async fn clear_pending_worker_registration(&self, app: &AppType) {
@@ -818,8 +891,13 @@ impl Supervisor {
         }
     }
 
-    async fn probe_worker_runtime_status(&self, info: &WorkerInfo) -> Option<WorkerRuntimeStatus> {
+    async fn probe_worker_status(
+        &self,
+        info: &WorkerInfo,
+    ) -> Option<crate::proxy::types::ProxyStatus> {
+        // Loopback only: never through the machine's HTTP proxy.
         let client = reqwest::Client::builder()
+            .no_proxy()
             .timeout(Duration::from_millis(500))
             .build()
             .ok()?;
@@ -836,9 +914,12 @@ impl Supervisor {
             .json::<crate::proxy::types::ProxyStatus>()
             .await
             .ok()?;
-        if status.managed_session_token.as_deref() != Some(info.session_token.as_str()) {
-            return None;
-        }
+        (status.managed_session_token.as_deref() == Some(info.session_token.as_str()))
+            .then_some(status)
+    }
+
+    async fn probe_worker_runtime_status(&self, info: &WorkerInfo) -> Option<WorkerRuntimeStatus> {
+        let status = self.probe_worker_status(info).await?;
 
         Some(WorkerRuntimeStatus {
             active_connections: status.active_connections,
@@ -1037,6 +1118,9 @@ impl Supervisor {
     ) -> (bool, bool, bool) {
         let app_key = app.as_str().to_string();
         let mut inner = self.inner.lock().await;
+        if inner.replaced_pids.remove(&pid) {
+            return (true, true, inner.teardown_in_progress);
+        }
 
         let registered_pid = inner.workers.get(app).map(|worker| worker.pid);
         let was_registered = registered_pid == Some(pid);

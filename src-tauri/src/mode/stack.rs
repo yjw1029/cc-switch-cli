@@ -505,29 +505,38 @@ pub fn owns_live(app: &AppType) -> bool {
             })
 }
 
-/// Where unprefixed requests go while the mode state is in proxy mode.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProxyRoute {
-    pub provider_id: String,
-    /// Stack mode is on: only the route provider answers, no failover.
-    pub stack: bool,
-}
-
-pub fn proxy_route(app: &AppType) -> Option<ProxyRoute> {
+/// Where unprefixed requests go while the mode state is in proxy mode. Only this provider
+/// answers: failover would rewrite the live file and the direct pointer.
+pub fn proxy_route(app: &AppType) -> Option<String> {
     if *app != AppType::Claude {
         return None;
     }
-    let live = state::load(&DeviceStore::for_device())
+    let mode = state::mode_state(&DeviceStore::for_device(), app.as_str())
         .map_err(|error| log::warn!("读取模式状态失败，按直连处理: {error}"))
         .ok()?;
-    let app = live.apps.get(app.as_str())?;
-    if app.mode != Some(state::Mode::Proxy) {
-        return None;
+    mode.proxy_route.clone().filter(|_| mode.is_proxy())
+}
+
+/// Before a provider row is deleted: the route must be replaced first, a member leaves the list.
+/// Its key stays registered, so that an old id never reaches another provider.
+pub fn release_provider(provider_id: &str) -> Result<(), AppError> {
+    let store = DeviceStore::for_device();
+    let app = AppType::Claude.as_str();
+    if state::mode_state(&store, app)?.routes_to(provider_id) {
+        return Err(AppError::localized(
+            "provider.delete.stack_route",
+            "这是聚合模式的默认供应商，请先用 proxy stack set --route 换成别家",
+            "This is the route provider of stack mode; choose another one with `proxy stack set --route` first",
+        ));
     }
-    Some(ProxyRoute {
-        provider_id: app.proxy_route.clone()?,
-        stack: app.stack.enabled,
-    })
+    if state::stack(&store, app)?.is_member(provider_id) {
+        state::update(&store, |live| {
+            if let Some(entry) = live.apps.get_mut(app) {
+                entry.stack.members.retain(|id| id != provider_id);
+            }
+        })?;
+    }
+    Ok(())
 }
 
 /// Claude Code 现在发布的 Stack 模型：按已落定的名单和路由算，不在代理模式时没有。
