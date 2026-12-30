@@ -24,8 +24,8 @@ use super::patch::{LivePatch, LiveWriteError};
 
 /// 这台设备自己的状态目录：`live-state.json` 和首写备份都放在这里。
 ///
-/// 路径固定为 `get_home_dir()/.cc-switch`，和 `settings.json` 一样不跟随配置目录
-/// 覆盖：覆盖目录可能指向网盘同步目录，而写前意图和备份都是这台设备的事实。
+/// 和 CLI 的数据库、`settings.json` 放在同一个目录，跟随 `CC_SWITCH_CONFIG_DIR`：换了
+/// 配置目录或临时 HOME 时，模式状态要和它所指的供应商在一起。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceStore {
     root: PathBuf,
@@ -33,7 +33,7 @@ pub struct DeviceStore {
 
 impl DeviceStore {
     pub fn for_device() -> Self {
-        Self::at(crate::config::get_home_dir().join(".cc-switch"))
+        Self::at(crate::config::get_app_config_dir())
     }
 
     pub fn at(root: impl Into<PathBuf>) -> Self {
