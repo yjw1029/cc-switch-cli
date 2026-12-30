@@ -5,6 +5,7 @@
 //! `{root}/v2/{profile}/`. Artifact set: `db.sql` + `skills.zip`.
 
 pub(crate) mod archive;
+mod encryption;
 
 use std::collections::BTreeMap;
 
@@ -19,11 +20,10 @@ use crate::settings::{
 
 use super::sync_protocol::{
     apply_snapshot_with_restore_guard, build_local_snapshot, localized,
-    project_current_restored_state_best_effort, run_with_sync_lock, sha256_hex,
-    validate_artifact_size_limit, validate_manifest_compat, validate_plaintext_upload,
-    verify_artifact, ArtifactMeta, RemoteLayout, RemoteSnapshot, DB_COMPAT_VERSION,
-    MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES, PROTOCOL_FORMAT, PROTOCOL_VERSION, REMOTE_DB_SQL,
-    REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    project_restored_state_best_effort, run_with_sync_lock, sha256_hex,
+    validate_artifact_size_limit, validate_manifest_compat, verify_artifact, ArtifactMeta,
+    RemoteLayout, RemoteSnapshot, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES,
+    PROTOCOL_FORMAT, PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
 };
 
 #[cfg(test)]
@@ -84,7 +84,7 @@ impl WebDavSyncService {
             let warning = if matches!(summary.decision, SyncDecision::V1MigrationNeeded) {
                 None
             } else {
-                project_current_restored_state_best_effort("WebDAV restore")
+                project_webdav_restore()
             };
             Ok((summary, warning))
         }))
@@ -105,6 +105,20 @@ impl WebDavSyncService {
 // 异步核心
 // ---------------------------------------------------------------------------
 
+fn project_webdav_restore() -> Option<String> {
+    let state = match crate::store::AppState::try_new() {
+        Ok(state) => state,
+        Err(error) => return Some(error.to_string()),
+    };
+    let pi = crate::pi_config::restore_webdav_providers(&state.db).err();
+    let other = project_restored_state_best_effort(&state, "WebDAV restore");
+    match (pi, other) {
+        (Some(err), Some(msg)) => Some(format!("{err}, {msg}")),
+        (Some(err), None) => Some(err.to_string()),
+        (None, warning) => warning,
+    }
+}
+
 async fn check_connection() -> Result<(), AppError> {
     // Connectivity checks are also used immediately after saving a disabled
     // backend. Saving credentials must not implicitly enable WebDAV.
@@ -119,25 +133,31 @@ async fn check_connection() -> Result<(), AppError> {
 async fn check_upload_target(
     settings: &WebDavSyncSettings,
     auth: &webdav::WebDavAuth,
-) -> Result<(), AppError> {
+) -> Result<Option<encryption::Key>, AppError> {
     let existing = fetch_remote_snapshot(settings, auth, RemoteLayout::Current).await?;
-    validate_plaintext_upload("webdavSync", existing.as_ref())
+    encryption::upload_key(existing.as_ref())
 }
 
 async fn upload() -> Result<WebDavSyncSummary, AppError> {
     let mut settings = load_webdav_settings(true)?;
     let auth = webdav::auth_from_credentials(&settings.username, &settings.password);
 
-    check_upload_target(&settings, &auth).await?;
+    let key = check_upload_target(&settings, &auth).await?;
 
     let dir_segments = remote_dir_segments(&settings, RemoteLayout::Current);
     webdav::ensure_remote_directories(&settings.base_url, &dir_segments, &auth).await?;
 
-    let snapshot = build_local_snapshot()?;
+    let mut snapshot = build_local_snapshot()?;
+    let sql_type = if let Some(key) = key {
+        key.seal_snapshot(&mut snapshot)?;
+        "application/octet-stream"
+    } else {
+        "application/sql"
+    };
 
     // 上传 artifacts
     let db_url = build_artifact_url(&settings, RemoteLayout::Current, REMOTE_DB_SQL)?;
-    webdav::put_bytes(&db_url, &auth, snapshot.db_sql, "application/sql").await?;
+    webdav::put_bytes(&db_url, &auth, snapshot.db_sql, sql_type).await?;
 
     let skills_url = build_artifact_url(&settings, RemoteLayout::Current, REMOTE_SKILLS_ZIP)?;
     webdav::put_bytes(&skills_url, &auth, snapshot.skills_zip, "application/zip").await?;
@@ -176,6 +196,7 @@ async fn download() -> Result<WebDavSyncSummary, AppError> {
     if let Some(snapshot) = find_remote_snapshot(&settings, &auth).await? {
         validate_manifest_compat(&snapshot.manifest, snapshot.layout)?;
 
+        let key = encryption::download_key(snapshot.manifest.encryption.as_ref())?;
         let manifest_hash = sha256_hex(&snapshot.manifest_bytes);
         let db_sql = download_and_verify(
             &settings,
@@ -183,6 +204,7 @@ async fn download() -> Result<WebDavSyncSummary, AppError> {
             snapshot.layout,
             REMOTE_DB_SQL,
             &snapshot.manifest.artifacts,
+            key.as_ref(),
         )
         .await?;
         let skills_zip = download_and_verify(
@@ -191,12 +213,13 @@ async fn download() -> Result<WebDavSyncSummary, AppError> {
             snapshot.layout,
             REMOTE_SKILLS_ZIP,
             &snapshot.manifest.artifacts,
+            key.as_ref(),
         )
         .await?;
 
         apply_snapshot_with_restore_guard(&db_sql, &skills_zip).await?;
         persist_sync_success_best_effort(&mut settings, &manifest_hash, snapshot.manifest_etag);
-        cleanup_v1_remote(&settings, &auth).await;
+        // A normal v2 pull must not delete a legacy backup on the server.
 
         Ok(WebDavSyncSummary {
             decision: SyncDecision::Download,
@@ -295,6 +318,7 @@ async fn download_and_verify(
     layout: RemoteLayout,
     artifact_name: &str,
     artifacts: &BTreeMap<String, ArtifactMeta>,
+    key: Option<&encryption::Key>,
 ) -> Result<Vec<u8>, AppError> {
     let meta = artifacts.get(artifact_name).ok_or_else(|| {
         localized(
@@ -307,16 +331,24 @@ async fn download_and_verify(
     validate_artifact_size_limit(artifact_name, meta.size)?;
 
     let url = build_artifact_url(settings, layout, artifact_name)?;
-    let (bytes, _) = webdav::get_bytes(&url, auth, Some(MAX_SYNC_ARTIFACT_BYTES))
-        .await?
-        .ok_or_else(|| {
-            localized(
-                "webdav.sync.remote_missing_artifact",
-                format!("远端缺少 artifact 文件: {artifact_name}"),
-                format!("Remote artifact file missing: {artifact_name}"),
-            )
-        })?;
+    let (bytes, _) = webdav::get_bytes(
+        &url,
+        auth,
+        Some(MAX_SYNC_ARTIFACT_BYTES + encryption::OVERHEAD as u64),
+    )
+    .await?
+    .ok_or_else(|| {
+        localized(
+            "webdav.sync.remote_missing_artifact",
+            format!("远端缺少 artifact 文件: {artifact_name}"),
+            format!("Remote artifact file missing: {artifact_name}"),
+        )
+    })?;
 
+    let bytes = match key {
+        Some(key) => key.open(bytes)?,
+        None => bytes,
+    };
     verify_artifact(&bytes, artifact_name, meta)?;
     Ok(bytes)
 }
@@ -550,7 +582,7 @@ async fn migrate_v1_to_v2() -> Result<(WebDavSyncSummary, Option<String>), AppEr
 
     // 3. 应用到本地
     apply_snapshot_with_restore_guard(&db_sql, &skills_zip).await?;
-    let warning = project_current_restored_state_best_effort("WebDAV V1 migration");
+    let warning = project_webdav_restore();
 
     // 4. 重新上传为 V2 格式（upload 内部会 best-effort 清理 V1 远端数据）
     upload().await?;
@@ -861,6 +893,8 @@ mod tests {
             ("skills", "enabled_zcode"),
             ("mcp_servers", "enabled_qoder"),
             ("skills", "enabled_qoder"),
+            ("mcp_servers", "enabled_stepcode"),
+            ("skills", "enabled_stepcode"),
             ("session_log_sync", "parser_state"),
             ("skills", "repo_host"),
             ("skill_repos", "host"),

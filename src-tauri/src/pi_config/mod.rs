@@ -118,6 +118,58 @@ pub(crate) fn pi_provider_exists(provider_key: &str) -> Result<bool, AppError> {
     Ok(providers(&document, &path)?.contains_key(provider_key))
 }
 
+/// WebDAV carries Pi's catalog in SQL. Merge it before the next CLI startup
+/// can import stale local entries back into the restored database. Never sync
+/// Pi's auth.json, device settings, or executable credential expressions.
+pub(crate) fn restore_webdav_providers(db: &crate::database::Database) -> Result<(), AppError> {
+    fn executable(value: &Value) -> bool {
+        match value {
+            Value::String(s) => s.trim_start().starts_with('!'),
+            Value::Object(map) => map.values().any(executable),
+            Value::Array(items) => items.iter().any(executable),
+            _ => false,
+        }
+    }
+    let incoming = db.get_all_providers("pi")?;
+    if incoming.is_empty() {
+        return Ok(());
+    }
+    let _lock = lock_models_file()?;
+    let path = get_pi_models_path()?;
+    let (mut document, rev) = read_models_document_with_revision(&path)?;
+    let map = providers_mut(&mut document, &path)?;
+    let mut changed = false;
+    for (id, provider) in incoming {
+        if provider.meta.as_ref().and_then(|m| m.live_config_managed) == Some(false) {
+            continue;
+        }
+        let node = provider.settings_config;
+        validate_provider_node(&id, &node)?;
+        if executable(&node) {
+            return Err(AppError::InvalidInput(
+                "Pi: WebDAV refused a command expression".into(),
+            ));
+        }
+        if map.get(&id) != Some(&node) {
+            map.insert(id, node);
+            changed = true;
+        }
+    }
+    if changed {
+        if serde_json::to_vec_pretty(&document)
+            .map_err(|source| AppError::JsonSerialize { source })?
+            .len() as u64
+            >= MAX_PI_FILE_BYTES
+        {
+            return Err(AppError::InvalidInput(
+                "Pi models would exceed 1 MiB".into(),
+            ));
+        }
+        write_models_document(&path, &document, &rev)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn insert_pi_provider(provider_key: &str, config: &Value) -> Result<bool, AppError> {
     validate_provider_node(provider_key, config)?;
     let _guard = lock_models_file()?;

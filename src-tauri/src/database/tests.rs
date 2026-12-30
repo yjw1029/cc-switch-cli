@@ -318,6 +318,13 @@ fn seed_upstream_mcp_skills(conn: &Connection, version: i32) {
     .expect("remove CLI tables");
     conn.execute_batch(include_str!("fixtures/upstream_v31_mcp_skills.sql"))
         .expect("create upstream tables");
+    if version >= 32 {
+        conn.execute_batch(
+            "ALTER TABLE mcp_servers ADD COLUMN enabled_stepcode BOOLEAN NOT NULL DEFAULT 0;
+             ALTER TABLE skills ADD COLUMN enabled_stepcode BOOLEAN NOT NULL DEFAULT 0;",
+        )
+        .unwrap();
+    }
     for (introduced, column) in [
         (21, "enabled_agy"),
         (22, "enabled_kimi"),
@@ -327,8 +334,9 @@ fn seed_upstream_mcp_skills(conn: &Connection, version: i32) {
         (28, "enabled_codebuddy"),
         (29, "enabled_zcode"),
         (31, "enabled_qoder"),
+        (32, "enabled_stepcode"),
     ] {
-        if version < introduced {
+        if version < introduced && introduced != 32 {
             for table in ["mcp_servers", "skills"] {
                 conn.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {column};"))
                     .expect("restore older upstream schema");
@@ -394,6 +402,7 @@ fn seed_upstream_mcp_skills(conn: &Connection, version: i32) {
         (28, "enabled_codebuddy"),
         (29, "enabled_zcode"),
         (31, "enabled_qoder"),
+        (32, "enabled_stepcode"),
     ] {
         if version >= introduced {
             for table in ["mcp_servers", "skills"] {
@@ -432,6 +441,8 @@ fn assert_upstream_mcp_skills(conn: &Connection, original_version: i32) {
         ("skills", "enabled_zcode"),
         ("mcp_servers", "enabled_qoder"),
         ("skills", "enabled_qoder"),
+        ("mcp_servers", "enabled_stepcode"),
+        ("skills", "enabled_stepcode"),
     ] {
         let info = get_column_info(conn, table, column);
         assert_eq!(info.r#type, "BOOLEAN");
@@ -455,6 +466,7 @@ fn assert_upstream_mcp_skills(conn: &Connection, original_version: i32) {
             "enabled_codebuddy" => 28,
             "enabled_zcode" => 29,
             "enabled_qoder" => 31,
+            "enabled_stepcode" => 32,
             _ => 19,
         };
         assert_eq!(flags, (1, i64::from(original_version >= introduced)));
@@ -494,8 +506,8 @@ fn assert_upstream_mcp_skills(conn: &Connection, original_version: i32) {
 }
 
 #[test]
-fn schema_migration_upstream_v18_through_v31_preserves_data_and_is_idempotent() {
-    for version in 18..=31 {
+fn schema_migration_upstream_v18_through_v32_preserves_data_and_is_idempotent() {
+    for version in 18..=32 {
         let conn = Connection::open_in_memory().unwrap();
         seed_upstream_mcp_skills(&conn, version);
         Database::apply_schema_migrations_on_conn(&conn).expect("migrate upstream schema");
@@ -549,7 +561,7 @@ fn schema_migration_repairs_legacy_workbuddy_versions() {
 }
 
 #[test]
-fn schema_create_tables_matches_upstream_v31_flags() {
+fn schema_create_tables_matches_upstream_v32_flags() {
     let conn = Connection::open_in_memory().unwrap();
     Database::create_tables_on_conn(&conn).unwrap();
     for (table, column) in [
@@ -573,6 +585,8 @@ fn schema_create_tables_matches_upstream_v31_flags() {
         ("skills", "enabled_zcode"),
         ("mcp_servers", "enabled_qoder"),
         ("skills", "enabled_qoder"),
+        ("mcp_servers", "enabled_stepcode"),
+        ("skills", "enabled_stepcode"),
     ] {
         let info = get_column_info(&conn, table, column);
         assert_eq!(info.r#type, "BOOLEAN");
@@ -636,12 +650,12 @@ fn import_sql_accepts_desktop_schema_28_through_30() {
 }
 
 #[test]
-fn init_and_sync_import_accept_upstream_v18_through_v31() {
+fn init_and_sync_import_accept_upstream_v18_through_v32() {
     let home = tempfile::tempdir().unwrap();
     let _env = crate::test_support::TestEnvGuard::isolated(home.path());
     let config_dir = home.path().join(".cc-switch");
     std::fs::create_dir_all(&config_dir).unwrap();
-    for version in 18..=31 {
+    for version in 18..=32 {
         let conn = Connection::open(config_dir.join("cc-switch.db")).unwrap();
         Database::create_tables_on_conn(&conn).unwrap();
         seed_upstream_mcp_skills(&conn, version);

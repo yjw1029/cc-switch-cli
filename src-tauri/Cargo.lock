@@ -502,7 +502,7 @@ dependencies = [
 
 [[package]]
 name = "cc-switch"
-version = "5.13.1"
+version = "5.13.1+webdav32.1"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -536,6 +536,7 @@ dependencies = [
  "ratatui",
  "regex",
  "reqwest",
+ "ring",
  "rquickjs",
  "rusqlite",
  "rust_decimal",
