@@ -57,12 +57,13 @@ git rebase --onto v5.14.0 "$(git merge-base ccsync upstream/main)"
    git push origin v5.14.0-ccsync.1
    ```
 
-4. Release 中有 `cc-switch-linux-x64`、`cc-switch-darwin-arm64` 和 `SHA256SUMS`。下载后校验：
+4. Release 中有 `cc-switch-linux-x64` 和 `SHA256SUMS`。下载后校验：
 
    ```sh
-   sha256sum --check --ignore-missing SHA256SUMS   # Linux
-   shasum -a 256 --check --ignore-missing SHA256SUMS   # macOS
+   sha256sum --check SHA256SUMS
    ```
+
+只发布 Linux 版。Mac 只用它来加密上传，在本机构建，步骤见 ccsync 仓库的 README。
 
 已发布的标签不要移动或重用，有问题就把最后的数字加一重新发布。Linux 版本在 Ubuntu 24.04 上构建，不保证能在更旧的系统上运行。
 
@@ -72,7 +73,7 @@ GitHub 默认关闭 fork 仓库的 Actions，首次使用需在仓库的 Actions
 
 ## 跳过的测试
 
-上游 v5.13.1 未改动时有两个测试目标无法编译（本 fork 已修好），另有 15 个测试在 macOS 上失败，其中 2 个只在 macOS 上跳过。上游的 CI 没有运行其中大部分。`ccsync.yml` 按名称跳过它们，其他测试失败都会阻止发布。每次跟进上游后，试着从 `BROKEN_TARGETS`、`BROKEN_TESTS` 和 `BROKEN_TESTS_MACOS` 中删掉已修好的项目。
+上游 v5.13.1 未改动时有两个测试目标无法编译（本 fork 已修好），另有 15 个测试在 macOS 上失败。`ccsync.yml` 只在 Linux 上运行，跳过其中 13 个；另外两个只在 macOS 上失败：`concurrent_foreground_migrator_is_not_treated_as_daemon` 和 `init_rejects_unsafe_config_dir`。上游的 CI 没有运行其中大部分。其他测试失败都会阻止发布。每次跟进上游后，试着从 `BROKEN_TARGETS` 和 `BROKEN_TESTS` 中删掉已修好的项目。
 
 ## 什么时候不再需要这个 fork
 

@@ -57,17 +57,9 @@ jobs:
         run: cargo fmt --check
 
   test:
-    name: Test ${{ matrix.asset }}
-    runs-on: ${{ matrix.os }}
+    name: Test
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix: &platforms
-        include:
-          - os: ubuntu-24.04
-            asset: cc-switch-linux-x64
-          - os: macos-15
-            asset: cc-switch-darwin-arm64
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -102,9 +94,6 @@ jobs:
             sync_codex_provider_writes_auth_and_config
             sync_gemini_google_official_sets_oauth_security
             sync_gemini_packycode_sets_security_selected_type
-          BROKEN_TESTS_MACOS: >-
-            daemon::migration::tests::concurrent_foreground_migrator_is_not_treated_as_daemon
-            database::tests::init_rejects_unsafe_config_dir
         run: |
           targets=(--lib --bins)
           for file in tests/*.rs; do
@@ -116,14 +105,9 @@ jobs:
           done
           skips=()
           for name in $BROKEN_TESTS; do skips+=(--skip "$name"); done
-          if [ "$RUNNER_OS" = macOS ]; then
-            for name in $BROKEN_TESTS_MACOS; do skips+=(--skip "$name"); done
-          fi
 
           export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
-          # The default temporary directory of macOS is behind a symlink, which many tests refuse.
-          # Tests may only write below TMPDIR, so the home has to be inside it. Short names
-          # keep the daemon socket within the path limit of macOS.
+          # Tests may only write below TMPDIR, so the home has to be inside it.
           export TMPDIR="$(mktemp -d "$RUNNER_TEMP/t.XXXX")"
           sandbox="$TMPDIR/h"
           mkdir "$sandbox"
@@ -139,12 +123,9 @@ jobs:
           cargo test --locked --no-fail-fast "${targets[@]}" -- --exact "${skips[@]}"
 
   build:
-    name: Build ${{ matrix.asset }}
-    runs-on: ${{ matrix.os }}
+    name: Build cc-switch-linux-x64
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix: *platforms
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -170,15 +151,12 @@ jobs:
 
       - name: Check the binary and name it
         env:
-          ASSET: ${{ matrix.asset }}
+          ASSET: cc-switch-linux-x64
         run: |
           mkdir dist
           cp src-tauri/target/release/cc-switch "dist/$ASSET"
           file "dist/$ASSET"
-          case "$ASSET" in
-            *linux-x64) file "dist/$ASSET" | grep -q 'ELF 64-bit.*x86-64' ;;
-            *darwin-arm64) file "dist/$ASSET" | grep -q 'Mach-O 64-bit.*arm64' ;;
-          esac
+          file "dist/$ASSET" | grep -q 'ELF 64-bit.*x86-64'
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' src-tauri/Cargo.toml | head -n 1)"
           sandbox="$(mktemp -d)"
           reported="$(env HOME="$sandbox" CC_SWITCH_CONFIG_DIR="$sandbox/.cc-switch" "dist/$ASSET" --version)"
@@ -187,8 +165,8 @@ jobs:
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: ${{ matrix.asset }}
-          path: dist/${{ matrix.asset }}
+          name: cc-switch-linux-x64
+          path: dist/cc-switch-linux-x64
           if-no-files-found: error
           retention-days: 7
 
@@ -212,8 +190,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          sha256sum cc-switch-linux-x64 cc-switch-darwin-arm64 | tee SHA256SUMS
+          sha256sum cc-switch-linux-x64 | tee SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --verify-tag \
             --title "CC Switch CLI $GITHUB_REF_NAME" \
             --notes "Fork build, see docs/FORK.md. Verify the downloads with SHA256SUMS." \
-            cc-switch-linux-x64 cc-switch-darwin-arm64 SHA256SUMS
+            cc-switch-linux-x64 SHA256SUMS
