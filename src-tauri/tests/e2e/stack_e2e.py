@@ -178,6 +178,7 @@ def step(text):
 
 def scenario(machine, alpha, beta):
     port = free_port()
+    machine.cli("proxy", "stack", "apply", "--help")
     machine.cli("provider", "list")  # creates the database
     machine.add_provider("alpha", alpha, {
         f"ANTHROPIC_DEFAULT_{tier}_MODEL": model for tier, model in TIERS.items()})
@@ -194,6 +195,7 @@ def scenario(machine, alpha, beta):
         blocker.bind(("127.0.0.1", port))
         blocker.listen()
         machine.cli("proxy", "stack", "apply", ok=False)
+        assert str(port) in machine.output[-1], machine.output[-1][-600:]
         assert machine.settings.read_bytes() == original
     step("a blocked port fails and leaves settings.json alone")
 
