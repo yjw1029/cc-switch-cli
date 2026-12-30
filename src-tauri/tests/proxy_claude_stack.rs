@@ -196,5 +196,15 @@ async fn stack_requests_reach_the_right_upstream() {
         db.get_current_provider("claude").unwrap().as_deref(),
         Some("prov-b")
     );
+
+    // A route provider that is gone is an error: never the direct provider instead.
+    let missing = state
+        .to_string()
+        .replace("\"proxy_route\":\"prov-a\"", "\"proxy_route\":\"nobody\"");
+    assert!(missing.contains("nobody"));
+    std::fs::write(config.join("live-state.json"), missing).unwrap();
+    let response = ask("claude-sonnet-5", false).await.unwrap();
+    assert!(!response.status().is_success());
+    assert!(take(&seen_a).is_empty() && take(&seen_b).is_empty());
     service.stop().await.unwrap();
 }

@@ -37,10 +37,10 @@ impl ProviderRouter {
             .unwrap_or(false);
         // With a stored proxy route only that provider answers.
         let auto_failover_enabled = auto_failover_enabled
-            && !AppType::from_str(app_type)
+            && AppType::from_str(app_type)
                 .ok()
                 .and_then(|app| crate::mode::stack::proxy_route(&app))
-                .is_some();
+                .is_none();
 
         if auto_failover_enabled {
             let all_providers = self
