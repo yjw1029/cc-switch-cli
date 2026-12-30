@@ -1893,6 +1893,7 @@ fn provider_add_keeps_existing_usage_script_for_coding_plan_claude_provider() {
             template_type: Some("custom".to_string()),
             auto_query_interval: Some(0),
             coding_plan_provider: None,
+            extra: Default::default(),
         }),
         ..Default::default()
     });
@@ -5486,6 +5487,7 @@ fn resolve_usage_script_credentials_falls_back_to_provider_values() {
         template_type: None,
         auto_query_interval: None,
         coding_plan_provider: None,
+        extra: Default::default(),
     };
 
     let (api_key, base_url) = ProviderService::resolve_usage_script_credentials(
@@ -5522,6 +5524,7 @@ fn resolve_usage_script_credentials_does_not_require_provider_api_key_when_scrip
         template_type: None,
         auto_query_interval: None,
         coding_plan_provider: None,
+        extra: Default::default(),
     };
 
     let (api_key, base_url) = ProviderService::resolve_usage_script_credentials(

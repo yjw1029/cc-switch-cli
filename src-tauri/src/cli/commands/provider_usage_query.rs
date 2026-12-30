@@ -417,6 +417,7 @@ fn usage_script_for_template(template: UsageQueryTemplate) -> UsageScript {
         template_type: Some(template.as_str().to_string()),
         auto_query_interval: Some(DEFAULT_USAGE_AUTO_QUERY_INTERVAL),
         coding_plan_provider: None,
+        extra: Default::default(),
     }
 }
 
@@ -885,6 +886,7 @@ mod tests {
             template_type: Some("general".to_string()),
             auto_query_interval: Some(60),
             coding_plan_provider: None,
+            extra: Default::default(),
         };
 
         let script = initial_usage_script_for_update(&AppType::Claude, &provider, Some(existing));

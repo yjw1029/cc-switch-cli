@@ -671,6 +671,7 @@ impl ProviderService {
             .meta
             .get_or_insert_with(ProviderMeta::default)
             .usage_script = Some(UsageScript {
+            extra: Default::default(),
             enabled: true,
             language: "javascript".to_string(),
             code: String::new(),

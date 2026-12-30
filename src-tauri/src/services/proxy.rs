@@ -301,20 +301,12 @@ impl ProxyService {
         proxy_url: &str,
         provider: &Provider,
     ) {
-        use crate::live::project::claude::{
-            proxy_projection, store_into_row, ClaudeProjection, ProxyAuth,
-        };
-        let auth = if provider.uses_managed_account_auth() {
-            ProxyAuth::Managed {
-                auth_token: !provider.is_github_copilot() || !provider.claude_uses_api_key_field(),
-            }
-        } else {
-            ProxyAuth::AuthToken
-        };
+        use crate::live::project::claude::{proxy_projection, store_into_row, ClaudeProjection};
         let target = proxy_projection(
             &ClaudeProjection::of(&provider.settings_config),
+            &provider.name,
             proxy_url,
-            auth,
+            crate::mode::controller::claude_proxy_auth(provider),
             None,
         );
         *config = store_into_row(config, &target);
@@ -331,7 +323,7 @@ impl ProxyService {
         let auth = match auth_policy {
             ClaudeTakeoverAuthPolicy::AuthToken => ProxyAuth::AuthToken,
         };
-        let target = proxy_projection(&ClaudeProjection::of(config), proxy_url, auth, None);
+        let target = proxy_projection(&ClaudeProjection::of(config), "", proxy_url, auth, None);
         *config = store_into_row(config, &target);
     }
 

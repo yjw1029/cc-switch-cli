@@ -362,6 +362,7 @@ mod tests {
             template_type: None,
             auto_query_interval: Some(10),
             coding_plan_provider: None,
+            extra: Default::default(),
         }
     }
 

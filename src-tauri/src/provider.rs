@@ -368,6 +368,9 @@ pub struct UsageScript {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "codingPlanProvider")]
     pub coding_plan_provider: Option<String>,
+    /// Fields this version does not know (see [`ProviderMeta::extra`]).
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
 }
 
 /// 用量数据
@@ -630,6 +633,33 @@ pub struct ProviderMeta {
     /// 用于多账号支持，关联到特定的 GitHub 账号
     #[serde(rename = "githubAccountId", skip_serializing_if = "Option::is_none")]
     pub github_account_id: Option<String>,
+    /// Stack 模式下 Claude Code 供应商发布的模型列表；没有时跟随模型映射，空列表什么都不发布。
+    #[serde(
+        rename = "stackModels",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub stack_models: Option<Vec<ClaudeStackModel>>,
+    /// Fields this version does not know, kept verbatim so that a desktop
+    /// snapshot survives import, save and export through the CLI.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
+}
+
+/// Stack 模式下 Claude Code 供应商发布的一个模型。
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeStackModel {
+    /// 发往上游的模型名。
+    pub model: String,
+    /// 选择器里的显示名，没有时用模型名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// 上游是 1M 窗口。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub one_m: bool,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
 }
 
 /// Parse the provider-level User-Agent used by proxy-related requests.
@@ -1051,6 +1081,29 @@ experimental_bearer_token = "toml-key"
         assert_eq!(serialized["modalities"], input["modalities"]);
         assert_eq!(serialized["customRouting"], input["customRouting"]);
         assert!(serialized.get("extra").is_none());
+    }
+
+    #[test]
+    fn provider_meta_keeps_stack_models_and_unknown_fields() {
+        let meta = serde_json::json!({
+            "commonConfigEnabled": true,
+            "stackModels": [
+                { "model": "z-ai/glm-5.4", "oneM": true, "futureFlag": 1 },
+                { "model": "plain", "displayName": "Plain" }
+            ],
+            "usage_script": {
+                "enabled": false, "language": "javascript", "code": "", "teamProjectId": "p"
+            },
+            "billingMultiplier": "2",
+            "futureField": { "nested": [1, null] }
+        });
+        let parsed: ProviderMeta = serde_json::from_value(meta.clone()).expect("parse meta");
+        assert_eq!(parsed.stack_models.as_ref().map(Vec::len), Some(2));
+        let mut written = serde_json::to_value(&parsed).expect("write meta");
+        assert_eq!(written["usage_script"]["teamProjectId"], "p");
+        // Known optional fields of the script may be spelled out; the rest is identical.
+        written["usage_script"] = meta["usage_script"].clone();
+        assert_eq!(written, meta);
     }
 
     #[test]

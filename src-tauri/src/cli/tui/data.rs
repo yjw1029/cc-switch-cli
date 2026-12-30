@@ -6336,6 +6336,7 @@ mod tests {
                 template_type: Some("official_subscription".to_string()),
                 auto_query_interval: Some(5),
                 coding_plan_provider: None,
+                extra: Default::default(),
             }),
             ..ProviderMeta::default()
         });

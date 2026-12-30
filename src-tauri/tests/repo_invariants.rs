@@ -185,7 +185,13 @@ fn claude_proxy_projection_preserves_third_party_api_keys() {
             "ANTHROPIC_MODEL": "claude-sonnet-4-6"
         }
     }));
-    let contract = proxy_projection(&route, "http://127.0.0.1:15721", ProxyAuth::AuthToken, None);
+    let contract = proxy_projection(
+        &route,
+        "Route",
+        "http://127.0.0.1:15721",
+        ProxyAuth::AuthToken,
+        None,
+    );
     let live = json!({
         "env": {
             "OPENROUTER_API_KEY": "sk-or-user-owned",

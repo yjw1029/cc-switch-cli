@@ -107,6 +107,7 @@ fn usage_script_fixture() -> UsageScript {
         template_type: Some("general".to_string()),
         auto_query_interval: Some(30),
         coding_plan_provider: None,
+        extra: Default::default(),
     }
 }
 

@@ -14155,6 +14155,7 @@ fn home_keeps_webdav_visible_below_a_long_quota_on_narrow_terminals() {
             template_type: Some("general".to_string()),
             auto_query_interval: None,
             coding_plan_provider: None,
+            extra: Default::default(),
         }),
         ..crate::provider::ProviderMeta::default()
     });

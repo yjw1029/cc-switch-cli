@@ -305,6 +305,7 @@ mod tests {
                 template_type: Some(template_type.to_string()),
                 auto_query_interval: Some(5),
                 coding_plan_provider: None,
+                extra: Default::default(),
             }),
             ..ProviderMeta::default()
         });

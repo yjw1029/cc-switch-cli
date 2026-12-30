@@ -687,6 +687,7 @@ mod tests {
                 template_type: Some("official_subscription".to_string()),
                 auto_query_interval: Some(5),
                 coding_plan_provider: None,
+                extra: Default::default(),
             }),
             ..Default::default()
         });
@@ -725,6 +726,7 @@ mod tests {
                 template_type: Some("official_subscription".to_string()),
                 auto_query_interval: Some(5),
                 coding_plan_provider: None,
+                extra: Default::default(),
             }),
             ..Default::default()
         });
@@ -781,6 +783,7 @@ mod tests {
                 template_type: None,
                 auto_query_interval: None,
                 coding_plan_provider: None,
+                extra: Default::default(),
             }),
             ..Default::default()
         });
@@ -839,6 +842,7 @@ mod tests {
             template_type: Some("general".to_string()),
             auto_query_interval: None,
             coding_plan_provider: None,
+            extra: Default::default(),
         };
 
         let (api_key, base_url) =
@@ -872,6 +876,7 @@ mod tests {
             template_type: Some("balance".to_string()),
             auto_query_interval: None,
             coding_plan_provider: None,
+            extra: Default::default(),
         };
 
         let (api_key, base_url) = ProviderService::resolve_usage_script_credentials(
@@ -910,6 +915,7 @@ mod tests {
             template_type: Some("general".to_string()),
             auto_query_interval: None,
             coding_plan_provider: None,
+            extra: Default::default(),
         };
 
         let (api_key, base_url) =
