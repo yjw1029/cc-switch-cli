@@ -47,7 +47,17 @@ pub async fn get_status(State(state): State<ProxyServerState>) -> impl IntoRespo
 ///
 /// Codex probes `/models` or `/v1/models` and expects its native catalog
 /// envelope with a top-level `models` field.
-pub async fn handle_models() -> Result<Json<Value>, ProxyError> {
+///
+/// Claude Code's gateway model discovery also arrives here; it is recognized by
+/// [`is_claude_model_discovery`] and gets the aggregated models in Anthropic shape.
+pub async fn handle_models(
+    State(state): State<ProxyServerState>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ProxyError> {
+    if is_claude_model_discovery(&uri, &headers) {
+        return Ok(Json(claude_model_discovery(&state)));
+    }
     let generated_path = crate::codex_config::get_codex_model_catalog_path();
     let active_catalog_path = match crate::codex_config::read_codex_config_text() {
         Ok(config_text) => {
@@ -71,6 +81,81 @@ pub async fn handle_models() -> Result<Json<Value>, ProxyError> {
     };
 
     Ok(Json(catalog))
+}
+
+/// Claude Code 的模型发现请求：`GET /v1/models?limit=1000`，经 Anthropic SDK 发出，带
+/// `anthropic-version`。Codex 取目录时两者都没有（它带的是 `client_version`）。
+fn is_claude_model_discovery(uri: &Uri, headers: &HeaderMap) -> bool {
+    if headers.contains_key("anthropic-version") {
+        return true;
+    }
+    let query = uri.query().unwrap_or_default();
+    let has = |name: &str| {
+        query
+            .split('&')
+            .any(|pair| pair.split('=').next() == Some(name))
+    };
+    has("limit") && !has("client_version")
+}
+
+/// Claude Code 的 Stack 模型列表（Anthropic 形状）。不在代理模式、名单为空时返回空列表。
+fn claude_model_discovery(state: &ProxyServerState) -> Value {
+    let models = crate::mode::stack::claude_published_now(&state.db).unwrap_or_else(|error| {
+        log::warn!("[Claude] 读取 Stack 模型失败，返回空列表: {error}");
+        Vec::new()
+    });
+    let data: Vec<Value> = models
+        .into_iter()
+        .map(|model| {
+            json!({
+                "type": "model",
+                "id": model.id,
+                "display_name": model.display_name,
+                "description": model.description,
+            })
+        })
+        .collect();
+    json!({ "data": data, "has_more": false })
+}
+
+/// 请求带保留前缀的模型 id 时，查出 Stack 里的那一家，把请求体的 `model` 换成上游名。解不
+/// 出来就直接返回 400（Anthropic 错误信封），不回落到默认路由。普通模型名不读任何状态。
+///
+/// `Err` 装箱：`Response` 太大。
+fn resolve_stack_target(
+    state: &ProxyServerState,
+    body: &mut Value,
+) -> Result<Option<crate::mode::stack::StackTarget>, Box<Response>> {
+    use crate::mode::stack::{self, Resolved};
+
+    let Some(model) = body.get("model").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let model = model.to_string();
+    let store = crate::live::engine::DeviceStore::for_device();
+    let resolved = stack::resolve(&state.db, &store, &model).map_err(|error| {
+        Box::new(proxy_error_response(ProxyError::DatabaseError(
+            error.to_string(),
+        )))
+    })?;
+    match resolved {
+        Resolved::Plain => Ok(None),
+        Resolved::Hit(target) => {
+            body["model"] = Value::String(target.upstream_model.clone());
+            Ok(Some(*target))
+        }
+        Resolved::Miss(miss) => {
+            let message = miss.message(&model);
+            log::warn!("[Claude] {message}");
+            let body = json!({
+                "type": "error",
+                "error": { "type": "invalid_request_error", "message": message },
+            });
+            Err(Box::new(
+                (StatusCode::BAD_REQUEST, Json(body)).into_response(),
+            ))
+        }
+    }
 }
 
 pub async fn handle_messages(
@@ -517,12 +602,24 @@ pub async fn handle_agy(
 async fn handle_claude_request(
     state: ProxyServerState,
     headers: HeaderMap,
-    body: Value,
+    mut body: Value,
 ) -> Response {
+    let stack = match resolve_stack_target(&state, &mut body) {
+        Ok(stack) => stack,
+        Err(rejected) => return *rejected,
+    };
     state
         .record_estimated_input_tokens(estimate_tokens_from_value(&body))
         .await;
-    let context = match HandlerContext::load(&state, AppType::Claude, &headers, &body).await {
+    let context = match HandlerContext::load_with_stack(
+        &state,
+        AppType::Claude,
+        &headers,
+        &body,
+        stack,
+    )
+    .await
+    {
         Ok(context) => context,
         Err(error) => {
             state.record_request_error(&error).await;
@@ -535,7 +632,8 @@ async fn handle_claude_request(
             .with_optimizer_config(context.optimizer_config.clone())
             .with_copilot_optimizer_config(context.copilot_optimizer_config.clone())
             .with_session(context.session_id.clone(), context.session_client_provided)
-            .with_gemini_shadow(context.state.gemini_shadow.clone()),
+            .with_gemini_shadow(context.state.gemini_shadow.clone())
+            .with_resolved_model(context.is_stack),
         Err(error) => {
             context.state.record_request_error(&error).await;
             return proxy_error_response(error);
@@ -602,7 +700,7 @@ async fn handle_claude_request(
         );
         let response = forward_result.response;
         let status = response.status();
-        let success_sync = status.is_success().then(|| SuccessSyncInfo {
+        let success_sync = (status.is_success() && !context.is_stack).then(|| SuccessSyncInfo {
             app_type: context.app_type.clone(),
             provider: forward_result.provider.clone(),
             current_provider_id_at_start: context.current_provider_id_at_start.clone(),
@@ -727,7 +825,7 @@ async fn handle_claude_request(
     );
     let response = forward_result.response;
     let status = response.status;
-    let success_sync = status.is_success().then(|| SuccessSyncInfo {
+    let success_sync = (status.is_success() && !context.is_stack).then(|| SuccessSyncInfo {
         app_type: context.app_type.clone(),
         provider: provider.clone(),
         current_provider_id_at_start: context.current_provider_id_at_start.clone(),

@@ -213,7 +213,7 @@ impl RequestForwarder {
 
         let is_copilot = is_claude_request
             && (provider.is_github_copilot() || base_url.contains("githubcopilot.com"));
-        let (mut mapped_body, _, _) = if is_agy_request {
+        let (mut mapped_body, _, _) = if is_agy_request || self.keeps_resolved_model {
             (body.clone(), None, None)
         } else {
             apply_model_mapping(body.clone(), provider)

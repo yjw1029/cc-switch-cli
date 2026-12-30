@@ -36,6 +36,9 @@ pub struct RequestForwarder {
     session_client_provided: bool,
     codex_chat_history: Option<Arc<CodexChatHistoryStore>>,
     gemini_shadow: Option<Arc<GeminiShadowStore>>,
+    /// The body already names this provider's upstream model (aggregated
+    /// request): do not map it by tier again.
+    keeps_resolved_model: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -174,6 +177,7 @@ impl RequestForwarder {
             session_client_provided: false,
             codex_chat_history: None,
             gemini_shadow: None,
+            keeps_resolved_model: false,
         })
     }
 
@@ -199,6 +203,11 @@ impl RequestForwarder {
     pub fn with_session(mut self, session_id: String, client_provided: bool) -> Self {
         self.session_id = session_id;
         self.session_client_provided = client_provided;
+        self
+    }
+
+    pub fn with_resolved_model(mut self, resolved: bool) -> Self {
+        self.keeps_resolved_model = resolved;
         self
     }
 

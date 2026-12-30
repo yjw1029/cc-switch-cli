@@ -492,6 +492,44 @@ pub fn claude_role_models(
     (models, invalid)
 }
 
+/// The mode state owns this app's live file: the proxy contract is written and removed only by
+/// `services::proxy::stack`. Legacy takeover, crash recovery and shutdown must leave the file
+/// alone, because they would put the direct provider's real key back.
+pub fn owns_live(app: &AppType) -> bool {
+    *app == AppType::Claude
+        && state::mode_state(&DeviceStore::for_device(), app.as_str())
+            .map(|mode| mode.is_proxy())
+            .unwrap_or_else(|error| {
+                log::warn!("读取模式状态失败，按直连处理: {error}");
+                false
+            })
+}
+
+/// Where unprefixed requests go while the mode state is in proxy mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProxyRoute {
+    pub provider_id: String,
+    /// Stack mode is on: only the route provider answers, no failover.
+    pub stack: bool,
+}
+
+pub fn proxy_route(app: &AppType) -> Option<ProxyRoute> {
+    if *app != AppType::Claude {
+        return None;
+    }
+    let live = state::load(&DeviceStore::for_device())
+        .map_err(|error| log::warn!("读取模式状态失败，按直连处理: {error}"))
+        .ok()?;
+    let app = live.apps.get(app.as_str())?;
+    if app.mode != Some(state::Mode::Proxy) {
+        return None;
+    }
+    Some(ProxyRoute {
+        provider_id: app.proxy_route.clone()?,
+        stack: app.stack.enabled,
+    })
+}
+
 /// Claude Code 现在发布的 Stack 模型：按已落定的名单和路由算，不在代理模式时没有。
 pub fn claude_published_now(db: &Database) -> Result<Vec<StackModel>, AppError> {
     let store = DeviceStore::for_device();

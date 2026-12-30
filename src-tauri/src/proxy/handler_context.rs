@@ -29,6 +29,11 @@ pub struct HandlerContext {
     pub session_client_provided: bool,
     pub current_provider_id_at_start: String,
     pub route_revision: u64,
+    /// Upstream model of an aggregated request, for usage records.
+    pub outbound_model: Option<String>,
+    /// An aggregated model was requested: only that member answers, and no
+    /// routing state (failover, current provider) is read or changed.
+    pub is_stack: bool,
 }
 
 impl HandlerContext {
@@ -38,20 +43,48 @@ impl HandlerContext {
         headers: &HeaderMap,
         body: &Value,
     ) -> Result<Self, ProxyError> {
+        Self::load_with_stack(state, app_type, headers, body, None).await
+    }
+
+    /// `stack` is the resolved aggregated model; `body` already carries the
+    /// upstream model name.
+    pub async fn load_with_stack(
+        state: &ProxyServerState,
+        app_type: AppType,
+        headers: &HeaderMap,
+        body: &Value,
+        stack: Option<crate::mode::stack::StackTarget>,
+    ) -> Result<Self, ProxyError> {
         let route_revision = state.db.route_revision(&app_type);
         let _ = crate::settings::reload_settings();
-        let current_provider_id_at_start =
-            crate::settings::get_effective_current_provider(&state.db, &app_type)
+        let route = crate::mode::stack::proxy_route(&app_type);
+        let current_provider_id_at_start = match (&stack, &route) {
+            (Some(target), _) => target.provider.id.clone(),
+            (None, Some(route)) => route.provider_id.clone(),
+            (None, None) => crate::settings::get_effective_current_provider(&state.db, &app_type)
                 .ok()
                 .flatten()
-                .unwrap_or_default();
+                .unwrap_or_default(),
+        };
         state.record_request_start().await;
         let start_time = Instant::now();
 
         let provider_router = state.provider_router.clone();
-        let providers = provider_router.select_providers(app_type.as_str()).await?;
+        let is_stack = stack.is_some();
+        let (providers, requested, outbound_model) = match stack {
+            Some(target) => (
+                vec![target.provider],
+                Some(target.original_model),
+                Some(target.upstream_model),
+            ),
+            None => (
+                provider_router.select_providers(app_type.as_str()).await?,
+                None,
+                None,
+            ),
+        };
 
-        let app_proxy = state
+        let mut app_proxy = state
             .db
             .get_proxy_config_for_app(app_type.as_str())
             .await
@@ -61,14 +94,18 @@ impl HandlerContext {
                     app_type.as_str()
                 ))
             })?;
+        if is_stack || route.is_some_and(|route| route.stack) {
+            app_proxy.auto_failover_enabled = false;
+        }
         let rectifier_config = state.db.get_rectifier_config().unwrap_or_default();
         let optimizer_config = state.db.get_optimizer_config().unwrap_or_default();
         let copilot_optimizer_config = state.db.get_copilot_optimizer_config().unwrap_or_default();
-        let request_model = body
-            .get("model")
-            .and_then(|value| value.as_str())
-            .unwrap_or("unknown")
-            .to_string();
+        let request_model = requested.unwrap_or_else(|| {
+            body.get("model")
+                .and_then(|value| value.as_str())
+                .unwrap_or("unknown")
+                .to_string()
+        });
         let session_result = extract_session_id(headers, body, app_type.as_str());
 
         Ok(Self {
@@ -86,6 +123,8 @@ impl HandlerContext {
             session_client_provided: session_result.client_provided,
             current_provider_id_at_start,
             route_revision,
+            outbound_model,
+            is_stack,
         })
     }
 

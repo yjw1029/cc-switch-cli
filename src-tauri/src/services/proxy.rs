@@ -4600,7 +4600,7 @@ mod tests {
         assert_env_str(
             env,
             "ANTHROPIC_DEFAULT_HAIKU_MODEL",
-            Some("claude-haiku-4-5"),
+            Some("claude-haiku-5-5"),
         );
         assert_env_str(
             env,
@@ -4610,7 +4610,7 @@ mod tests {
         assert_env_str(
             env,
             "ANTHROPIC_DEFAULT_SONNET_MODEL",
-            Some("claude-sonnet-5[1M]"),
+            Some("claude-sonnet-5[1m]"),
         );
         assert_env_str(
             env,
@@ -4620,7 +4620,7 @@ mod tests {
         assert_env_str(
             env,
             "ANTHROPIC_DEFAULT_OPUS_MODEL",
-            Some("claude-opus-5[1M]"),
+            Some("claude-opus-5[1m]"),
         );
         assert_env_str(
             env,
@@ -4630,7 +4630,7 @@ mod tests {
         assert_env_str(
             env,
             "ANTHROPIC_DEFAULT_FABLE_MODEL",
-            Some("claude-fable-5[1M]"),
+            Some("claude-fable-5[1m]"),
         );
         assert_env_str(
             env,
@@ -4713,7 +4713,7 @@ mod tests {
         assert_env_str(
             env,
             "ANTHROPIC_DEFAULT_SONNET_MODEL",
-            Some("claude-sonnet-5[1M]"),
+            Some("claude-sonnet-5[1m]"),
         );
         assert_env_str(
             env,
@@ -9735,7 +9735,7 @@ requires_openai_auth = true
         assert_env_str(
             env,
             "ANTHROPIC_DEFAULT_HAIKU_MODEL",
-            Some("claude-haiku-4-5"),
+            Some("claude-haiku-5-5"),
         );
         assert_env_str(
             env,
@@ -9745,7 +9745,7 @@ requires_openai_auth = true
         assert_env_str(
             env,
             "ANTHROPIC_DEFAULT_SONNET_MODEL",
-            Some("claude-sonnet-5[1M]"),
+            Some("claude-sonnet-5[1m]"),
         );
         assert_env_str(
             env,
@@ -9755,7 +9755,7 @@ requires_openai_auth = true
         assert_env_str(
             env,
             "ANTHROPIC_DEFAULT_OPUS_MODEL",
-            Some("claude-opus-5[1M]"),
+            Some("claude-opus-5[1m]"),
         );
         assert_env_str(
             env,
@@ -9765,7 +9765,7 @@ requires_openai_auth = true
         assert_env_str(
             env,
             "ANTHROPIC_DEFAULT_FABLE_MODEL",
-            Some("claude-fable-5[1M]"),
+            Some("claude-fable-5[1m]"),
         );
         assert_env_str(
             env,

@@ -64,7 +64,7 @@ impl RequestLogContext {
             app_type: context.app_type.clone(),
             provider,
             request_model: context.request_model.clone(),
-            outbound_model: None,
+            outbound_model: context.outbound_model.clone(),
             usage_request_id: None,
             skip_success_logging: false,
             session_id: context.session_id.clone(),
