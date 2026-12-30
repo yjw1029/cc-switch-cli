@@ -262,7 +262,7 @@ def scenario(machine, alpha, beta):
         row = json.loads(machine.sql("SELECT settings_config FROM providers WHERE id='beta'")[0][0])
         row["env"]["ANTHROPIC_AUTH_TOKEN"] = new_key
         machine.sql("UPDATE providers SET settings_config=? WHERE id='beta'", json.dumps(row))
-        machine.choose(bindings={"haiku": {"providerId": "beta", "modelId": "z-ai/glm-5.4"}})
+        machine.choose(bindings={"haiku": {"providerId": "beta", "modelId": GLM}})
         machine.cli("proxy", "stack", "apply")
         beta.hold.set()
         status, text = pending.result(30)
