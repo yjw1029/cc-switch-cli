@@ -87,7 +87,7 @@ jobs:
         # Any other failure blocks a release. Shorten them when upstream or the
         # fork repairs a test; see docs/FORK.md.
         env:
-          BROKEN_TARGETS: settings_current_provider settings_visible_apps
+          BROKEN_TARGETS: ""
           BROKEN_TESTS: >-
             error_cases::proxy_claude_streaming_non_standard_json_error_body_preserves_upstream_status_and_body
             error_cases::proxy_claude_streaming_standard_json_error_body_transforms_to_anthropic_shape
@@ -163,6 +163,10 @@ jobs:
       - name: Build
         working-directory: src-tauri
         run: cargo build --locked --release --bin cc-switch
+
+      # Real binary, temporary home, fake providers on 127.0.0.1.
+      - name: End-to-end test of Claude stack mode
+        run: python3 src-tauri/tests/e2e/stack_e2e.py src-tauri/target/release/cc-switch
 
       - name: Check the binary and name it
         env:
