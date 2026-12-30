@@ -72,7 +72,7 @@ GitHub 默认关闭 fork 仓库的 Actions，首次使用需在仓库的 Actions
 
 ## 跳过的测试
 
-上游 v5.13.1 未改动时就有两个测试目标无法编译，另有 15 个测试在 macOS 上失败，其中 2 个只在 macOS 上跳过。上游的 CI 没有运行其中大部分。`ccsync.yml` 按名称跳过它们，其他测试失败都会阻止发布。每次跟进上游后，试着从 `BROKEN_TARGETS`、`BROKEN_TESTS` 和 `BROKEN_TESTS_MACOS` 中删掉已修好的项目。
+上游 v5.13.1 未改动时有两个测试目标无法编译（本 fork 已修好），另有 15 个测试在 macOS 上失败，其中 2 个只在 macOS 上跳过。上游的 CI 没有运行其中大部分。`ccsync.yml` 按名称跳过它们，其他测试失败都会阻止发布。每次跟进上游后，试着从 `BROKEN_TARGETS`、`BROKEN_TESTS` 和 `BROKEN_TESTS_MACOS` 中删掉已修好的项目。
 
 ## 什么时候不再需要这个 fork
 
