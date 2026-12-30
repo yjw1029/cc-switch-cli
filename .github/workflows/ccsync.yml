@@ -1,0 +1,212 @@
+# Checks and releases of this fork. See docs/FORK.md.
+# Actions are pinned by commit; the comment names the tag it had at that time.
+name: ccsync
+
+on:
+  push:
+    branches:
+      - ccsync
+    tags:
+      - "v*-ccsync.*"
+  pull_request:
+    branches:
+      - ccsync
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ccsync-${{ github.ref }}
+  # A newer push replaces a running check, but a release always finishes.
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_VERSION: "1.91.1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  lint:
+    name: Format and version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Check that the tag matches the crate version
+        if: github.ref_type == 'tag'
+        # Tag v5.13.1-ccsync.1 belongs to version 5.13.1+ccsync.1.
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' src-tauri/Cargo.toml | head -n 1)"
+          expected="v${version/+/-}"
+          if [ "$GITHUB_REF_NAME" != "$expected" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version (expected $expected)"
+            exit 1
+          fi
+
+      - name: Install Rust
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt
+
+      - name: Check formatting
+        working-directory: src-tauri
+        run: cargo fmt --check
+
+  test:
+    name: Test ${{ matrix.asset }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: &platforms
+        include:
+          - os: ubuntu-24.04
+            asset: cc-switch-linux-x64
+          - os: macos-15
+            asset: cc-switch-darwin-arm64
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          key: ccsync-test
+
+      - name: Run the tests in a temporary home
+        working-directory: src-tauri
+        # Both lists name tests that already fail in unmodified upstream v5.13.1.
+        # Any other failure blocks a release. Shorten them when upstream or the
+        # fork repairs a test; see docs/FORK.md.
+        env:
+          BROKEN_TARGETS: settings_current_provider settings_visible_apps
+          BROKEN_TESTS: >-
+            error_cases::proxy_claude_streaming_non_standard_json_error_body_preserves_upstream_status_and_body
+            error_cases::proxy_claude_streaming_standard_json_error_body_transforms_to_anthropic_shape
+            managed_session_disable_last_app_does_not_terminate_when_status_probe_fails
+            prompt_create_command_accepts_custom_id_and_description
+            prompt_create_command_uses_explicit_name
+            provider_usage_query_set_newapi_clears_general_credentials
+            provider_usage_query_set_rejects_enabled_script_without_return
+            provider_usage_query_set_writes_upstream_defaults_and_preserves_meta
+            sync_claude_provider_writes_live_settings
+            sync_codex_provider_preserves_provider_model_provider_after_history_migration
+            sync_codex_provider_writes_auth_and_config
+            sync_gemini_google_official_sets_oauth_security
+            sync_gemini_packycode_sets_security_selected_type
+          BROKEN_TESTS_MACOS: >-
+            daemon::migration::tests::concurrent_foreground_migrator_is_not_treated_as_daemon
+            database::tests::init_rejects_unsafe_config_dir
+        run: |
+          targets=(--lib --bins)
+          for file in tests/*.rs; do
+            name="$(basename "$file" .rs)"
+            case " $BROKEN_TARGETS " in
+              *" $name "*) echo "::warning::Not run, does not compile upstream: $name" ;;
+              *) targets+=(--test "$name") ;;
+            esac
+          done
+          skips=()
+          for name in $BROKEN_TESTS; do skips+=(--skip "$name"); done
+          if [ "$RUNNER_OS" = macOS ]; then
+            for name in $BROKEN_TESTS_MACOS; do skips+=(--skip "$name"); done
+          fi
+
+          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+          # The default temporary directory of macOS is behind a symlink, which many tests refuse.
+          sandbox="$(mktemp -d "$RUNNER_TEMP/test.XXXXXX")"
+          mkdir "$sandbox/tmp"
+          export HOME="$sandbox" USERPROFILE="$sandbox" TMPDIR="$sandbox/tmp"
+          export CC_SWITCH_CONFIG_DIR="$sandbox/.cc-switch"
+          export CLAUDE_CONFIG_DIR="$sandbox/.claude"
+          export CODEX_HOME="$sandbox/.codex"
+          export XDG_CONFIG_HOME="$sandbox/.config"
+          export XDG_RUNTIME_DIR="$sandbox/.runtime"
+          export XDG_STATE_HOME="$sandbox/.state"
+          export CC_SWITCH_ENFORCE_TEST_SANDBOX=1
+          export RUST_TEST_THREADS=1
+          cargo test --locked --no-fail-fast "${targets[@]}" -- --exact "${skips[@]}"
+
+  build:
+    name: Build ${{ matrix.asset }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: *platforms
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal
+
+      # Release binaries are built from scratch, without a cache from other runs.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: github.ref_type != 'tag'
+        with:
+          workspaces: src-tauri
+          key: ccsync-build
+
+      - name: Build
+        working-directory: src-tauri
+        run: cargo build --locked --release --bin cc-switch
+
+      - name: Check the binary and name it
+        env:
+          ASSET: ${{ matrix.asset }}
+        run: |
+          mkdir dist
+          cp src-tauri/target/release/cc-switch "dist/$ASSET"
+          file "dist/$ASSET"
+          case "$ASSET" in
+            *linux-x64) file "dist/$ASSET" | grep -q 'ELF 64-bit.*x86-64' ;;
+            *darwin-arm64) file "dist/$ASSET" | grep -q 'Mach-O 64-bit.*arm64' ;;
+          esac
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' src-tauri/Cargo.toml | head -n 1)"
+          sandbox="$(mktemp -d)"
+          reported="$(env HOME="$sandbox" CC_SWITCH_CONFIG_DIR="$sandbox/.cc-switch" "dist/$ASSET" --version)"
+          echo "$reported"
+          [ "$reported" = "cc-switch $version" ]
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [lint, test, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Write SHA256SUMS and publish
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum cc-switch-linux-x64 cc-switch-darwin-arm64 | tee SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "CC Switch CLI $GITHUB_REF_NAME" \
+            --notes "Fork build, see docs/FORK.md. Verify the downloads with SHA256SUMS." \
+            cc-switch-linux-x64 cc-switch-darwin-arm64 SHA256SUMS
