@@ -122,9 +122,12 @@ jobs:
 
           export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
           # The default temporary directory of macOS is behind a symlink, which many tests refuse.
-          sandbox="$(mktemp -d "$RUNNER_TEMP/test.XXXXXX")"
-          mkdir "$sandbox/tmp"
-          export HOME="$sandbox" USERPROFILE="$sandbox" TMPDIR="$sandbox/tmp"
+          # Tests may only write below TMPDIR, so the home has to be inside it. Short names
+          # keep the daemon socket within the path limit of macOS.
+          export TMPDIR="$(mktemp -d "$RUNNER_TEMP/t.XXXX")"
+          sandbox="$TMPDIR/h"
+          mkdir "$sandbox"
+          export HOME="$sandbox" USERPROFILE="$sandbox"
           export CC_SWITCH_CONFIG_DIR="$sandbox/.cc-switch"
           export CLAUDE_CONFIG_DIR="$sandbox/.claude"
           export CODEX_HOME="$sandbox/.codex"
