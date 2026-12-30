@@ -2,17 +2,21 @@
 //!
 //! Manifest-based synchronization on top of the WebDAV transport helpers.
 //! Current layout uses `{root}/v2/db-v6/{profile}/`, with legacy fallback to
-//! `{root}/v2/{profile}/`. Artifact set: `db.sql` + `skills.zip`.
+//! `{root}/v2/{profile}/`. Artifact set: `db.sql` + `skills.zip`, plus the encrypted
+//! companion `mode-state.enc` when an encryption key is configured.
 
 pub(crate) mod archive;
 mod encryption;
+mod mode_state;
 
 use std::collections::BTreeMap;
 
 use chrono::Utc;
 use serde::Deserialize;
 
+use crate::database::Database;
 use crate::error::AppError;
+use crate::live::engine::DeviceStore;
 use crate::services::webdav;
 use crate::settings::{
     get_webdav_sync_settings, update_webdav_sync_status, WebDavSyncSettings, WebDavSyncStatus,
@@ -34,7 +38,7 @@ use super::sync_protocol::{
 };
 
 #[cfg(test)]
-use crate::database::{Database, SCHEMA_VERSION};
+use crate::database::SCHEMA_VERSION;
 
 // ---------------------------------------------------------------------------
 // 公共类型
@@ -76,6 +80,11 @@ impl WebDavSyncService {
 
     pub fn download() -> Result<WebDavSyncSummary, AppError> {
         Ok(Self::download_with_warning()?.0)
+    }
+
+    /// Restores the database, Skills and mode state, and writes no client files.
+    pub fn download_state_only() -> Result<WebDavSyncSummary, AppError> {
+        run_http(run_with_sync_lock(download()))
     }
 
     pub(crate) fn download_with_warning() -> Result<(WebDavSyncSummary, Option<String>), AppError> {
@@ -148,7 +157,10 @@ async fn upload() -> Result<WebDavSyncSummary, AppError> {
     webdav::ensure_remote_directories(&settings.base_url, &dir_segments, &auth).await?;
 
     let mut snapshot = build_local_snapshot()?;
+    let mut companion = None;
     let sql_type = if let Some(key) = key {
+        let plain = mode_state::export(&Database::init()?, &DeviceStore::for_device())?;
+        companion = Some(key.seal(plain)?);
         key.seal_snapshot(&mut snapshot)?;
         "application/octet-stream"
     } else {
@@ -161,6 +173,15 @@ async fn upload() -> Result<WebDavSyncSummary, AppError> {
 
     let skills_url = build_artifact_url(&settings, RemoteLayout::Current, REMOTE_SKILLS_ZIP)?;
     webdav::put_bytes(&skills_url, &auth, snapshot.skills_zip, "application/zip").await?;
+
+    if let Some(bytes) = companion {
+        let url = build_artifact_url(
+            &settings,
+            RemoteLayout::Current,
+            mode_state::REMOTE_MODE_STATE,
+        )?;
+        webdav::put_bytes(&url, &auth, bytes, "application/octet-stream").await?;
+    }
 
     // 上传 manifest（最后上传，确保 artifacts 已就绪）
     let manifest_url = build_artifact_url(&settings, RemoteLayout::Current, REMOTE_MANIFEST)?;
@@ -217,7 +238,16 @@ async fn download() -> Result<WebDavSyncSummary, AppError> {
         )
         .await?;
 
+        let mode_state =
+            download_mode_state(&settings, &auth, snapshot.layout, key.as_ref()).await?;
+        if let Some(file) = &mode_state {
+            mode_state::check_against_snapshot(file, &db_sql)?;
+        }
+
         apply_snapshot_with_restore_guard(&db_sql, &skills_zip).await?;
+        if let Some(file) = mode_state {
+            mode_state::import(file, &DeviceStore::for_device())?;
+        }
         persist_sync_success_best_effort(&mut settings, &manifest_hash, snapshot.manifest_etag);
         // A normal v2 pull must not delete a legacy backup on the server.
 
@@ -351,6 +381,24 @@ async fn download_and_verify(
     };
     verify_artifact(&bytes, artifact_name, meta)?;
     Ok(bytes)
+}
+
+/// The companion of the current layout. `None` when the remote has none or the snapshot is
+/// not encrypted: the local mode state is then left alone.
+async fn download_mode_state(
+    settings: &WebDavSyncSettings,
+    auth: &webdav::WebDavAuth,
+    layout: RemoteLayout,
+    key: Option<&encryption::Key>,
+) -> Result<Option<mode_state::ModeStateFile>, AppError> {
+    let (RemoteLayout::Current, Some(key)) = (layout, key) else {
+        return Ok(None);
+    };
+    let url = build_artifact_url(settings, layout, mode_state::REMOTE_MODE_STATE)?;
+    match webdav::get_bytes(&url, auth, Some(mode_state::MAX_BYTES)).await? {
+        Some((bytes, _)) => Ok(Some(mode_state::parse(&key.open(bytes)?)?)),
+        None => Ok(None),
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -479,7 +479,19 @@ pub(crate) async fn apply_snapshot_with_restore_guard(
 async fn ensure_restore_allowed() -> Result<(), AppError> {
     let db = std::sync::Arc::new(Database::init()?);
     let proxy_service = super::ProxyService::new(db);
-    if proxy_service.get_status().await.running {
+    let status = proxy_service.get_status().await;
+    // In stack mode the settings file is a projection of the synced state, which
+    // `proxy stack apply` rewrites, and the import keeps the local live backup. A daemon
+    // worker reads the database per request, so it can stay up. A foreground proxy
+    // reports no workers and still blocks the restore.
+    let claude_stacked =
+        crate::mode::state::stack_mode(&crate::live::engine::DeviceStore::for_device(), "claude")?;
+    let only_claude_worker = !status.active_workers.is_empty()
+        && status
+            .active_workers
+            .iter()
+            .all(|worker| worker.app_type.eq_ignore_ascii_case("claude"));
+    if status.running && !(claude_stacked && only_claude_worker) {
         return Err(localized(
             "sync.restore_proxy_running",
             "本地代理正在运行，请先停止代理后再执行云同步恢复",
@@ -487,10 +499,11 @@ async fn ensure_restore_allowed() -> Result<(), AppError> {
         ));
     }
 
-    let takeover_active = proxy_service
-        .is_app_takeover_active(&crate::AppType::Claude)
-        .await
-        .map_err(AppError::Message)?
+    let takeover_active = (!claude_stacked
+        && proxy_service
+            .is_app_takeover_active(&crate::AppType::Claude)
+            .await
+            .map_err(AppError::Message)?)
         || proxy_service
             .is_app_takeover_active(&crate::AppType::Codex)
             .await

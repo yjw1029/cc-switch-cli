@@ -73,7 +73,11 @@ pub enum WebDavCommand {
     Upload,
 
     /// Download the current remote snapshot from WebDAV
-    Download,
+    Download {
+        /// Restore only CC Switch's own data and mode state, without writing any client files
+        #[arg(long)]
+        state_only: bool,
+    },
 
     /// Migrate legacy V1 remote data to V2 protocol
     MigrateV1ToV2,
@@ -121,7 +125,7 @@ pub fn execute(cmd: WebDavCommand) -> Result<(), AppError> {
         ),
         WebDavCommand::CheckConnection => check_connection(),
         WebDavCommand::Upload => upload(),
-        WebDavCommand::Download => download(),
+        WebDavCommand::Download { state_only } => download(state_only),
         WebDavCommand::MigrateV1ToV2 => migrate_v1_to_v2(),
     }
 }
@@ -268,7 +272,14 @@ fn upload() -> Result<(), AppError> {
     Ok(())
 }
 
-fn download() -> Result<(), AppError> {
+fn download(state_only: bool) -> Result<(), AppError> {
+    if state_only {
+        println!(
+            "{}",
+            success(&WebDavSyncService::download_state_only()?.message)
+        );
+        return Ok(());
+    }
     let (summary, post_sync_warning) = WebDavSyncService::download_with_warning()?;
     if let Some(error) = &post_sync_warning {
         let en = format!("Live config sync after WebDAV operation failed: {error}");

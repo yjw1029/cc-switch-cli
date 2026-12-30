@@ -156,7 +156,7 @@ impl Key {
         Ok(aead::LessSafeKey::new(raw))
     }
 
-    fn seal(&self, mut data: Vec<u8>) -> Result<Vec<u8>, AppError> {
+    pub(super) fn seal(&self, mut data: Vec<u8>) -> Result<Vec<u8>, AppError> {
         let salt = random::<16>()?;
         let nonce = random::<12>()?;
         let mut buf = Vec::with_capacity(OVERHEAD + data.len());

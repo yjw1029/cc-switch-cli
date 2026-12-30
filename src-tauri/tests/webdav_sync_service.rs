@@ -805,3 +805,149 @@ fn webdav_download_rejects_when_takeover_artifacts_exist_even_if_enabled_flag_is
             .expect("clear takeover artifacts for cleanup");
     });
 }
+
+const MODE_STATE: &str = "/dav/sync-root/v2/db-v6/default-profile/mode-state.enc";
+
+fn live_state_path() -> std::path::PathBuf {
+    get_app_config_dir().join("live-state.json")
+}
+
+fn write_live_state(claude: serde_json::Value) -> Vec<u8> {
+    let bytes = serde_json::json!({"version": 1, "apps": {"claude": claude}})
+        .to_string()
+        .into_bytes();
+    std::fs::create_dir_all(get_app_config_dir()).unwrap();
+    std::fs::write(live_state_path(), &bytes).unwrap();
+    bytes
+}
+
+fn read_live_claude() -> serde_json::Value {
+    let state: serde_json::Value = cc_switch_lib::read_json_file(&live_state_path()).unwrap();
+    state["apps"]["claude"].clone()
+}
+
+fn write_sync_key(key: &str) {
+    let path = get_app_config_dir().join("webdav.key");
+    std::fs::write(&path, key).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+fn stacked_claude(route: &str) -> serde_json::Value {
+    serde_json::json!({
+        "mode": "proxy", "attached": true, "proxy_route": route,
+        "contract": {"version": 1, "key": "device-contract", "exclusive": {}},
+        "stack": {"enabled": true, "members": [route], "keys": {"one": route}}
+    })
+}
+
+/// A stacked device that has uploaded an encrypted snapshot to `server`.
+fn upload_stacked_snapshot(server: &TestWebDavServer) {
+    set_webdav_sync_settings(Some(sample_settings(&server.base_url))).unwrap();
+    let state = CcAppState::try_new().unwrap();
+    seed_claude_remote_provider(&state);
+    write_live_state(stacked_claude("claude-provider"));
+    write_sync_key("companion-test-key");
+    WebDavSyncService::upload().expect("upload encrypted snapshot");
+}
+
+#[test]
+fn encrypted_sync_carries_the_stack_choice_to_another_device() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let server = TestWebDavServer::start();
+    upload_stacked_snapshot(&server);
+
+    let puts = server.snapshot().put_paths;
+    assert_eq!(puts.last().unwrap(), CURRENT_MANIFEST, "manifest goes last");
+    assert!(puts.contains(&MODE_STATE.to_string()));
+    let sealed = server.state.lock().unwrap().files[MODE_STATE].clone();
+    assert!(sealed.starts_with(b"CCSWITCH ENC v2"));
+
+    // Another device: its own contract stays, the choice of mode is replaced.
+    write_live_state(serde_json::json!({
+        "mode": "direct", "contract": {"version": 1, "key": "other-device", "exclusive": {}}
+    }));
+    WebDavSyncService::download().expect("restore on the other device");
+    let claude = read_live_claude();
+    assert_eq!(claude["mode"], "proxy");
+    assert_eq!(claude["proxy_route"], "claude-provider");
+    assert_eq!(claude["stack"]["keys"]["one"], "claude-provider");
+    assert_eq!(claude["contract"]["key"], "other-device");
+}
+
+#[test]
+fn a_bad_companion_changes_nothing_and_a_missing_one_is_ignored() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let server = TestWebDavServer::start();
+    upload_stacked_snapshot(&server);
+    let sealed = server.state.lock().unwrap().files[MODE_STATE].clone();
+
+    let before = write_live_state(serde_json::json!({"mode": "direct"}));
+    let state = CcAppState::try_new().unwrap();
+    state
+        .db
+        .delete_provider("claude", "claude-provider")
+        .unwrap();
+    drop(state);
+    let unchanged = || {
+        assert_eq!(std::fs::read(live_state_path()).unwrap(), before);
+        let db = Database::init().unwrap();
+        assert!(
+            db.get_all_providers("claude")
+                .unwrap()
+                .get("claude-provider")
+                .is_none(),
+            "the database must not be restored"
+        );
+    };
+
+    let mut damaged = sealed.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    for bytes in [damaged, b"{\"apps\":{}}".to_vec()] {
+        server.seed_file(MODE_STATE, bytes);
+        WebDavSyncService::download().expect_err("a bad companion must fail");
+        unchanged();
+    }
+    server.seed_file(MODE_STATE, sealed);
+    write_sync_key("another-key");
+    WebDavSyncService::download().expect_err("a wrong key must fail");
+    unchanged();
+
+    write_sync_key("companion-test-key");
+    server.state.lock().unwrap().files.remove(MODE_STATE);
+    WebDavSyncService::download().expect("a missing companion is not an error");
+    assert_eq!(read_live_claude()["mode"], "direct");
+}
+
+#[test]
+fn stack_mode_can_be_restored_while_its_settings_are_taken_over() {
+    let _guard = lock_test_mutex();
+    reset_test_fs();
+    let server = TestWebDavServer::start();
+    upload_stacked_snapshot(&server);
+    let live = cc_switch_lib::get_claude_settings_path();
+    std::fs::create_dir_all(live.parent().unwrap()).unwrap();
+    std::fs::write(
+        &live,
+        r#"{"env":{"ANTHROPIC_AUTH_TOKEN":"PROXY_MANAGED"},"mine":true}"#,
+    )
+    .unwrap();
+    let before = std::fs::read(&live).unwrap();
+
+    WebDavSyncService::download_state_only().expect("a stacked device can restore");
+    assert_eq!(
+        std::fs::read(&live).unwrap(),
+        before,
+        "state-only leaves client files alone"
+    );
+
+    // The same takeover outside stack mode still blocks a restore.
+    write_live_state(serde_json::json!({"mode": "direct"}));
+    let error = WebDavSyncService::download_state_only().expect_err("takeover must block");
+    assert!(error.to_string().contains("takeover") || error.to_string().contains("接管"));
+}
